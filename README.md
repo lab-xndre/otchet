@@ -10,6 +10,14 @@ Telegram-бот для сбора чеков, распознавания рас�
 4. Установи зависимости: `pip install -r requirements.txt`.
 5. Запусти бота: `python main.py`.
 
+OCR можно поставить отдельно, когда нужен автопарсинг чеков:
+
+```powershell
+pip install -r requirements-ocr.txt
+```
+
+Без OCR бот всё равно работает: если чек не распознан, он попросит ввести сумму вручную.
+
 ## Деплой на бесплатный хостинг
 
 ### Railway
@@ -24,7 +32,7 @@ Telegram-бот для сбора чеков, распознавания рас�
 
 1. Создай `Background Worker`.
 2. Подключи GitHub-репозиторий.
-3. Build command: `pip install -r requirements.txt`.
+3. Build command: `pip install -r requirements.txt` или `pip install -r requirements-ocr.txt`, если нужен OCR.
 4. Start command: `python main.py`.
 5. Добавь `TELEGRAM_BOT_TOKEN` и при необходимости `ADMIN_TELEGRAM_ID`.
 
