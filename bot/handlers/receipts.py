@@ -13,6 +13,7 @@ from bot.keyboards import category_keyboard, receipt_confirmation_keyboard
 from bot.states import ReceiptState
 from config import get_settings
 from core.classifier import guess_category
+from core.date_parser import parse_date_text
 from core.image_processor import process_receipt_image
 from core.ocr import read_and_extract
 from database.db import connect
@@ -106,7 +107,7 @@ async def receipt_callback(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.message.edit_text("Чек отменён.")
     elif action == "edit_date":
         await state.set_state(ReceiptState.waiting_date_edit)
-        await callback.message.answer("Введите новую дату в формате ГГГГ-ММ-ДД.")
+        await callback.message.answer("Введите новую дату: 22.01.2026, 2026-01-22 или сегодня.")
     elif action == "edit_amount":
         await state.set_state(ReceiptState.waiting_amount_edit)
         await callback.message.answer("Введите новую сумму.")
@@ -120,12 +121,11 @@ async def receipt_callback(callback: CallbackQuery, state: FSMContext) -> None:
 async def edit_receipt_date(message: Message, state: FSMContext) -> None:
     """Обновляет дату в черновике чека."""
 
-    try:
-        date.fromisoformat((message.text or "").strip())
-    except ValueError:
-        await message.answer("Введите дату в формате ГГГГ-ММ-ДД.")
+    parsed = parse_date_text(message.text or "", fallback=date.today()) or _parse_iso_date(message.text or "")
+    if parsed is None:
+        await message.answer("Не понял дату. Пример: 22.01.2026, 2026-01-22 или сегодня.")
         return
-    await _update_draft_field(state, "expense_date", message.text.strip())
+    await _update_draft_field(state, "expense_date", parsed.isoformat())
     await _update_draft_field(state, "manually_edited", True)
     await state.set_state(ReceiptState.waiting_confirm)
     await message.answer(_draft_text(await state.get_data()), reply_markup=receipt_confirmation_keyboard())
@@ -136,9 +136,9 @@ async def edit_receipt_amount(message: Message, state: FSMContext) -> None:
     """Обновляет сумму в черновике чека."""
 
     try:
-        amount = float((message.text or "").replace(" ", "").replace(",", "."))
-    except ValueError:
-        await message.answer("Сумма должна быть числом.")
+        amount = _parse_amount(message.text or "")
+    except ValueError as exc:
+        await message.answer(str(exc))
         return
     await _update_draft_field(state, "amount", amount)
     await _update_draft_field(state, "manually_edited", True)
@@ -245,3 +245,25 @@ def _manual_receipt_data():
         confidence = None
 
     return ManualReceiptData()
+
+
+def _parse_iso_date(value: str) -> date | None:
+    """Пробует разобрать дату в формате ISO."""
+
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError:
+        return None
+
+
+def _parse_amount(value: str) -> float:
+    """Преобразует сумму из пользовательского ввода."""
+
+    cleaned = value.strip().replace(" ", "").replace(",", ".")
+    try:
+        amount = float(cleaned)
+    except ValueError as exc:
+        raise ValueError("Сумма должна быть числом, например 5324.") from exc
+    if amount <= 0:
+        raise ValueError("Сумма должна быть больше нуля.")
+    return amount
