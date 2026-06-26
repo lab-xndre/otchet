@@ -17,7 +17,16 @@ from config import get_settings
 from core.date_parser import parse_command_period_start, parse_date_text
 from database.db import connect
 from database.models import ExpenseDraft
-from database.queries import add_expense, category_totals, close_report, create_report, get_active_report, get_user_by_telegram_id, list_expenses, list_reports
+from database.queries import (
+    add_expense,
+    category_totals,
+    close_report,
+    create_report,
+    get_active_report,
+    get_user_by_telegram_id,
+    list_expenses,
+    list_reports,
+)
 from exporters.excel_exporter import build_excel_report
 from exporters.word_exporter import build_word_report
 
@@ -318,9 +327,8 @@ async def cmd_export(message: Message) -> None:
             return
         expenses = await list_expenses(connection, report.id, limit=1000)
 
-    export_dir = app_settings.exports_dir / str(user.id) / str(report.title or report.period_start)
+    export_dir = app_settings.exports_dir / str(user.id) / _report_folder_name(report)
     files: list[Path] = []
-    period_title = str(report.title or report.period_start)
     if export_type in {"word", "both"}:
         files.append(
             build_word_report(
@@ -360,6 +368,14 @@ def _money(value: float) -> str:
     """Форматирует сумму для Telegram-сообщений."""
 
     return f"{float(value):,.0f}".replace(",", " ")
+
+
+def _report_folder_name(report) -> str:
+    """Возвращает безопасное имя папки для экспорта отчёта."""
+
+    raw_name = str(report.title or report.period_start.isoformat()).strip()
+    safe_name = "".join("_" if char in '<>:"/\\|?*' else char for char in raw_name)
+    return safe_name or report.period_start.isoformat()
 
 
 async def _save_manual_expense(message: Message, state: FSMContext, category: str) -> None:

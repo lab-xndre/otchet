@@ -1,4 +1,4 @@
-"""Локальная проверка готовности проекта к запуску."""
+"""Локальная проверка готовности проекта перед деплоем."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import asyncio
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from config import ensure_runtime_dirs, get_settings
 from database.db import init_db
@@ -15,20 +16,29 @@ from exporters.word_exporter import build_word_report
 
 
 async def main() -> None:
-    """Проверяет окружение, БД и генерацию документов."""
+    """Проверяет окружение, базу данных, хранилище и генерацию документов."""
 
     settings = get_settings()
     ensure_runtime_dirs(settings)
     if not settings.telegram_bot_token:
-        raise RuntimeError("TELEGRAM_BOT_TOKEN не задан.")
+        raise RuntimeError("TELEGRAM_BOT_TOKEN не задан в окружении.")
 
     await init_db(settings.database_path)
+    _check_storage_is_writable(settings.storage_dir)
     _check_exports()
     print("healthcheck ok")
 
 
+def _check_storage_is_writable(storage_dir: Path) -> None:
+    """Проверяет, что в STORAGE_DIR можно записывать файлы."""
+
+    marker = storage_dir / f".healthcheck-{uuid4().hex}"
+    marker.write_text("ok", encoding="utf-8")
+    marker.unlink(missing_ok=True)
+
+
 def _check_exports() -> None:
-    """Проверяет, что Word и Excel отчёты создаются на тестовых данных."""
+    """Проверяет, что Word и Excel отчеты успешно создаются."""
 
     report = Report(
         id=1,

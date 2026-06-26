@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message
@@ -13,6 +15,21 @@ from database.queries import get_user_by_telegram_id, update_budget
 router = Router()
 
 
+def _normalize_budget(raw_value: str) -> float | None:
+    """Преобразует пользовательский текст в положительное конечное число."""
+
+    cleaned = raw_value.strip().replace(" ", "").replace(",", ".")
+    if not cleaned:
+        return None
+    try:
+        budget = float(cleaned)
+    except ValueError:
+        return None
+    if not math.isfinite(budget) or budget <= 0:
+        return None
+    return round(budget, 2)
+
+
 @router.message(Command("budget"))
 async def cmd_budget(message: Message) -> None:
     """Устанавливает новый месячный бюджет."""
@@ -21,13 +38,13 @@ async def cmd_budget(message: Message) -> None:
     if len(parts) != 2:
         await message.answer("Используйте: /budget 100000")
         return
-    try:
-        budget = float(parts[1].replace(" ", "").replace(",", "."))
-    except ValueError:
-        await message.answer("Бюджет должен быть числом.")
+    budget = _normalize_budget(parts[1])
+    if budget is None:
+        await message.answer("Бюджет должен быть конечным числом больше нуля.")
         return
-    if budget <= 0:
-        await message.answer("Бюджет должен быть больше нуля.")
+
+    if message.from_user is None:
+        await message.answer("Не удалось определить Telegram ID.")
         return
 
     app_settings = get_settings()

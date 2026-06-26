@@ -1,124 +1,202 @@
-# Автоотчёты
+# Autoreports
 
-Telegram-бот для сбора чеков, распознавания расходов и генерации Word/Excel отчётов с фотографиями чеков.
+Telegram-бот для сбора чеков, учета расходов и генерации отчетов Word/Excel с фотографиями чеков.
 
-## Быстрый старт за 5 шагов
+Проект рассчитан на запуск как long-running worker: локально через PowerShell-скрипт, в production на Railway или Render.
 
-1. Создай бота через `@BotFather` в Telegram и получи токен.
-2. Скопируй `.env.example` в `.env`.
-3. Укажи `TELEGRAM_BOT_TOKEN=твой_токен`.
-4. Установи зависимости: `pip install -r requirements.txt`.
-5. Запусти бота: `python main.py`.
+## Быстрый локальный запуск
 
-На Windows удобнее запускать через виртуальное окружение:
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe main.py
-```
-
-Или одной командой:
+1. Создайте бота через `@BotFather` и получите токен.
+2. Скопируйте `.env.example` в `.env`.
+3. Заполните `TELEGRAM_BOT_TOKEN`.
+4. Запустите:
 
 ```powershell
 .\run_bot.ps1
 ```
 
-Для запуска с OCR:
+Скрипт сам перейдет в папку проекта, создаст `.venv`, установит зависимости и запустит бота.
+
+Полезные режимы:
 
 ```powershell
 .\run_bot.ps1 -WithOcr
-```
-
-Если нужно заново обновить зависимости:
-
-```powershell
 .\run_bot.ps1 -Reinstall
+.\run_bot.ps1 -WithOcr -Reinstall
 ```
 
-OCR можно поставить отдельно, когда нужен автопарсинг чеков:
+- `-WithOcr` ставит зависимости для OCR-распознавания чеков.
+- `-Reinstall` переустанавливает зависимости в текущем виртуальном окружении.
+
+Без OCR бот тоже работает: если чек не распознан автоматически, пользователь сможет ввести сумму вручную.
+
+## Ручной локальный запуск
 
 ```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -u main.py
+```
+
+Для OCR:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-ocr.txt
+.\.venv\Scripts\python.exe -u main.py
+```
+
+## Переменные окружения
+
+Базовый набор переменных находится в `.env.example`.
+
+- `TELEGRAM_BOT_TOKEN` - токен Telegram-бота. Обязателен.
+- `ADMIN_TELEGRAM_ID` - Telegram ID владельца бота. Нужен только для админ-команд.
+- `DATABASE_PATH` - путь к SQLite-базе.
+- `STORAGE_DIR` - папка для чеков и готовых отчетов.
+- `LOG_LEVEL` - уровень логирования, например `INFO` или `DEBUG`.
+
+Для локальной разработки достаточно значений по умолчанию:
+
+```env
+DATABASE_PATH=autoreports.db
+STORAGE_DIR=storage
+LOG_LEVEL=INFO
+```
+
+Для Railway/Render с постоянным диском лучше указывать пути внутри mounted volume, например `/data/autoreports.db` и `/data/storage`.
+
+## Проверка перед деплоем
+
+Перед публикацией можно выполнить:
+
+```powershell
+.\.venv\Scripts\python.exe healthcheck.py
+```
+
+Проверка делает следующее:
+
+- читает настройки окружения;
+- проверяет, что `TELEGRAM_BOT_TOKEN` задан;
+- создает рабочие папки;
+- проверяет запись в `STORAGE_DIR`;
+- инициализирует SQLite-базу;
+- пробует создать тестовые Word и Excel отчеты.
+
+Если все хорошо, команда завершится сообщением `healthcheck ok`.
+
+## Railway
+
+Проект запускается как worker-процесс без веб-сервера.
+
+`railway.json` задает production-команду:
+
+```json
+{
+  "deploy": {
+    "startCommand": "python -u main.py"
+  }
+}
+```
+
+Настройка Railway:
+
+1. Подключите GitHub-репозиторий.
+2. Убедитесь, что корневая папка сервиса указывает на папку проекта `autoreports`, если репозиторий содержит несколько проектов.
+3. Добавьте переменные окружения:
+   - `TELEGRAM_BOT_TOKEN`
+   - `ADMIN_TELEGRAM_ID`, если нужны админ-команды
+   - `DATABASE_PATH`
+   - `STORAGE_DIR`
+   - `LOG_LEVEL`
+4. Если данные должны сохраняться между перезапусками, подключите persistent volume.
+5. Для volume используйте, например:
+
+```env
+DATABASE_PATH=/data/autoreports.db
+STORAGE_DIR=/data/storage
+LOG_LEVEL=INFO
+```
+
+Важно: без persistent volume SQLite-база, загруженные чеки и готовые отчеты могут пропасть при пересборке или переносе сервиса.
+
+## Render
+
+На Render создавайте сервис типа `Background Worker`.
+
+Рекомендуемые настройки:
+
+- Runtime: Python 3
+- Build command: `pip install -r requirements.txt`
+- Start command: `python -u main.py`
+
+Если нужен OCR, build command можно заменить на:
+
+```bash
 pip install -r requirements-ocr.txt
 ```
 
-Без OCR бот всё равно работает: если чек не распознан, он попросит ввести сумму вручную.
+Для постоянного хранения подключите Render Disk и направьте туда пути:
 
-## Деплой на бесплатный хостинг
+```env
+DATABASE_PATH=/data/autoreports.db
+STORAGE_DIR=/data/storage
+LOG_LEVEL=INFO
+```
 
-### Railway
+## Procfile
 
-1. Создай приватный GitHub-репозиторий и отправь туда проект.
-2. В Railway выбери `Deploy from GitHub repo`.
-3. Добавь переменную окружения `TELEGRAM_BOT_TOKEN`.
-4. Для хранения файлов подключи persistent volume и укажи `STORAGE_DIR`.
-5. Start command уже указан в `railway.json`: `python main.py`.
+`Procfile` оставлен для платформ, которые читают Heroku-style конфигурацию:
 
-### Render
+```Procfile
+worker: python -u main.py
+```
 
-1. Создай `Background Worker`.
-2. Подключи GitHub-репозиторий.
-3. Build command: `pip install -r requirements.txt` или `pip install -r requirements-ocr.txt`, если нужен OCR.
-4. Start command: `python main.py`.
-5. Добавь `TELEGRAM_BOT_TOKEN` и при необходимости `ADMIN_TELEGRAM_ID`.
+## Команды бота
 
-## Команды
-
-- `/start` — приветствие
-- `/register` — регистрация пользователя
-- `/login PIN` — вход по PIN
-- `/new_report DD.MM` — новый отчёт
-- `/add` — добавить расход вручную без фото чека
-- `/status` — краткая сводка
-- `/list` — список расходов
-- `/categories` — расходы по категориям
-- `/budget сумма` — изменить бюджет
-- `/export word` — Word отчёт
-- `/export excel` — Excel отчёт
-- `/export both` — оба файла
-- `/close_report` — закрыть текущий отчёт
-- `/history` — закрытые отчёты
-- `/help` — справка
-- `/whoami` — показать Telegram ID для настройки админа
-- `/admin users|stats|broadcast|delete_user` — команды владельца бота
+- `/start` - приветствие.
+- `/register` - регистрация пользователя.
+- `/login PIN` - вход по PIN.
+- `/new_report DD.MM` - новый отчет.
+- `/add` - добавить расход вручную.
+- `/status` - краткая сводка.
+- `/list` - список расходов.
+- `/categories` - расходы по категориям.
+- `/budget сумма` - изменить бюджет.
+- `/export word` - Word-отчет.
+- `/export excel` - Excel-отчет.
+- `/export both` - оба файла.
+- `/close_report` - закрыть текущий отчет.
+- `/history` - закрытые отчеты.
+- `/help` - справка.
+- `/whoami` - показать Telegram ID для настройки администратора.
+- `/admin users|stats|broadcast|delete_user` - команды владельца бота.
 
 ## Хранение данных
 
-- SQLite база создаётся автоматически при первом запуске.
+- SQLite-база создается автоматически при первом запуске.
 - Оригиналы чеков сохраняются в `storage/receipts/[user_id]/[period]/original`.
 - Обработанные изображения сохраняются в `storage/receipts/[user_id]/[period]/processed`.
-- Готовые отчёты сохраняются в `storage/exports/[user_id]`.
+- Готовые отчеты сохраняются в `storage/exports/[user_id]`.
+- Логи пишутся в `logs/`.
 
-## Для передачи другу или коллеге
-
-Другой пользователь просто пишет боту `/start`, регистрируется через `/register` и ведёт свои отчёты. Данные пользователей разделены по Telegram ID.
+В production для `DATABASE_PATH` и `STORAGE_DIR` используйте persistent volume/disk.
 
 ## Безопасность
 
-- Токены и ID администратора хранятся только в `.env`.
-- PIN-коды сохраняются в базе только в виде bcrypt-хеша.
-- Файлы базы данных, чеков и экспортов не должны попадать в git.
+- Не коммитьте `.env`, базу данных, чеки, отчеты и логи.
+- Храните `TELEGRAM_BOT_TOKEN` только в `.env` или переменных окружения платформы.
+- `ADMIN_TELEGRAM_ID` не является секретом уровня токена, но его тоже лучше держать в переменных окружения.
+- PIN-коды пользователей сохраняются в базе в виде bcrypt-хеша.
 
-## Проверка проекта
-
-Для запуска тестов установи dev-зависимости:
-
-```powershell
-pip install -r requirements-dev.txt
-pytest
-```
-
-Перед деплоем можно выполнить быструю проверку окружения:
+## Разработка и тесты
 
 ```powershell
-python healthcheck.py
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pytest
 ```
 
-## Админ-панель
+Минимальная проверка синтаксиса deploy-critical файлов:
 
-Добавь в `.env` переменную `ADMIN_TELEGRAM_ID` со своим Telegram ID.
-
-- `/admin users` — последние активные пользователи
-- `/admin stats` — общая статистика
-- `/admin broadcast текст` — сообщение всем активным пользователям
-- `/admin delete_user id` — удалить пользователя и его данные
+```powershell
+.\.venv\Scripts\python.exe -m py_compile healthcheck.py config.py main.py
+```

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 
+from docx import Document
 from openpyxl import load_workbook
 
 from database.models import Expense, Report
@@ -57,6 +58,10 @@ def test_build_word_report_creates_docx(tmp_path) -> None:
 
     assert output.exists()
     assert output.stat().st_size > 0
+    document = Document(output)
+    assert document.paragraphs[0].text.startswith("ОТЧЁТ О РАСХОДАХ")
+    assert document.tables[0].cell(1, 1).text == "Питание"
+    assert document.tables[0].cell(2, 2).text == "18 000,00"
 
 
 def test_build_excel_report_creates_expected_sheets(tmp_path) -> None:
@@ -69,5 +74,6 @@ def test_build_excel_report_creates_expected_sheets(tmp_path) -> None:
     assert workbook["Отчёт"]["A1"].value.startswith("ОТЧЁТ О РАСХОДАХ")
     assert workbook["Отчёт"]["A7"].value == "22.01.2026"
     assert workbook["Отчёт"]["B7"].value == "Питание"
+    assert workbook["Отчёт"]["C9"].value == "=SUM(C7:C8)"
     assert workbook["Сводка по категориям"]["A1"].value == "Категория"
     assert workbook["Сводка по категориям"]["B2"].value.startswith("=SUMIF")

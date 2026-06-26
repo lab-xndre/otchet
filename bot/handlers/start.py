@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
@@ -50,7 +51,7 @@ def _normalize_budget(raw_value: str) -> float | None:
         budget = float(cleaned)
     except ValueError:
         return None
-    if budget <= 0:
+    if not math.isfinite(budget) or budget <= 0:
         return None
     return round(budget, 2)
 
@@ -92,6 +93,7 @@ def _help_text() -> str:
         "/export both — оба файла\n"
         "/close_report — закрыть текущий отчёт\n"
         "/history — закрытые отчёты\n"
+        "/admin — команды владельца, только для администратора\n"
         "/whoami — показать мой Telegram ID\n"
         "/help — показать эту справку"
     )

@@ -56,6 +56,13 @@ class ReceiptData:
 MONEY_PATTERN = re.compile(
     r"(?<!\d)(?:\d{1,3}(?:[ \u00a0]\d{3})+|\d+)(?:[,.]\d{2})?(?!\d)"
 )
+DATE_TIME_NEIGHBORS = frozenset("./-:")
+
+
+def _looks_like_date_or_time_part(text: str, start: int, end: int) -> bool:
+    before = text[start - 1] if start > 0 else ""
+    after = text[end] if end < len(text) else ""
+    return before in DATE_TIME_NEIGHBORS or after in DATE_TIME_NEIGHBORS
 
 
 def parse_money_value(text: str) -> float | None:
@@ -73,7 +80,10 @@ def parse_money_value(text: str) -> float | None:
 
     found: list[float] = []
     for line in search_space:
-        for candidate in MONEY_PATTERN.findall(line):
+        for match in MONEY_PATTERN.finditer(line):
+            if _looks_like_date_or_time_part(line, match.start(), match.end()):
+                continue
+            candidate = match.group(0)
             cleaned = candidate.replace(" ", "").replace(",", ".")
             try:
                 value = float(cleaned)
@@ -90,14 +100,16 @@ def parse_money_value(text: str) -> float | None:
         if value >= 10:
             return value
     return found[-1]
-    return None
 
 
 def parse_amounts(text: str) -> tuple[float, ...]:
     """Возвращает все найденные суммы в порядке появления."""
 
     found: list[float] = []
-    for candidate in MONEY_PATTERN.findall(text):
+    for match in MONEY_PATTERN.finditer(text):
+        if _looks_like_date_or_time_part(text, match.start(), match.end()):
+            continue
+        candidate = match.group(0)
         cleaned = candidate.replace("\u00a0", " ").replace(" ", "").replace(",", ".")
         try:
             value = float(cleaned)

@@ -70,10 +70,10 @@ def _candidate_categories(
     """Собирает список категорий для оценки."""
 
     categories = list(dict.fromkeys(known_categories or ()))
+    if not categories:
+        return list(DEFAULT_CATEGORY_KEYWORDS)
     if fallback_category not in categories:
         categories.append(fallback_category)
-    if not categories:
-        categories = list(DEFAULT_CATEGORY_KEYWORDS)
     return categories
 
 

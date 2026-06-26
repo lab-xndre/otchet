@@ -404,10 +404,26 @@ async def recalculate_report(connection: aiosqlite.Connection, report_id: int) -
     )
 
 
+async def _ensure_report_belongs_to_user(
+    connection: aiosqlite.Connection,
+    report_id: int,
+    user_id: int,
+) -> None:
+    """Проверяет, что отчёт принадлежит пользователю расхода."""
+
+    cursor = await connection.execute(
+        "SELECT 1 FROM reports WHERE id = ? AND user_id = ?",
+        (report_id, user_id),
+    )
+    if await cursor.fetchone() is None:
+        raise ValueError("Отчёт не принадлежит пользователю.")
+
+
 async def add_expense(connection: aiosqlite.Connection, draft: ExpenseDraft) -> int:
     """Inserts an expense and updates the related counters."""
 
     try:
+        await _ensure_report_belongs_to_user(connection, draft.report_id, draft.user_id)
         cursor = await connection.execute(
             """
             INSERT INTO expenses (

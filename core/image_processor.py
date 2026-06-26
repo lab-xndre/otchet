@@ -34,7 +34,7 @@ def _load_pil_image(path: Path) -> Image.Image:
     """Загружает изображение с учётом EXIF-ориентации."""
 
     image = Image.open(path)
-    return ImageOps.exif_transpose(image)
+    return ImageOps.exif_transpose(image).convert("RGB")
 
 
 def _try_detect_receipt_bounds(image: Image.Image) -> tuple[int, int, int, int] | None:
@@ -43,11 +43,15 @@ def _try_detect_receipt_bounds(image: Image.Image) -> tuple[int, int, int, int] 
     if cv2 is None or np is None:
         return None
 
-    rgb = cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
-    gray = cv2.cvtColor(rgb, cv2.COLOR_BGR2GRAY)
-    blur = cv2.GaussianBlur(gray, (5, 5), 0)
-    edges = cv2.Canny(blur, 50, 150)
-    contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    try:
+        rgb = cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
+        gray = cv2.cvtColor(rgb, cv2.COLOR_BGR2GRAY)
+        blur = cv2.GaussianBlur(gray, (5, 5), 0)
+        edges = cv2.Canny(blur, 50, 150)
+        contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    except Exception as exc:
+        logger.debug("Receipt bounds detection skipped: %s", exc)
+        return None
 
     best: tuple[int, int, int, int] | None = None
     best_area = 0.0
@@ -117,4 +121,3 @@ def process_receipt_image(
         rotated_degrees=rotated_degrees,
         detected_receipt=receipt_bounds is not None,
     )
-
