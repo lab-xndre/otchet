@@ -24,7 +24,7 @@ from database.queries import add_expense, get_active_report, get_user_by_telegra
 router = Router()
 
 
-@router.message(F.photo)
+@router.message(StateFilter(None), F.photo)
 async def handle_receipt_photo(message: Message, state: FSMContext) -> None:
     """Скачивает фото чека, распознаёт данные и просит подтверждение."""
 
