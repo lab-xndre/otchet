@@ -9,7 +9,7 @@ import signal
 from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage
 
-from bot.handlers import editing, receipts, reports, settings as settings_handlers, start
+from bot.handlers import admin, editing, receipts, reports, settings as settings_handlers, start
 from config import ensure_runtime_dirs, get_settings, setup_logging
 from database.db import init_db
 
@@ -21,6 +21,7 @@ def build_dispatcher() -> Dispatcher:
 
     dispatcher = Dispatcher(storage=MemoryStorage())
     dispatcher.include_router(start.router)
+    dispatcher.include_router(admin.router)
     dispatcher.include_router(reports.router)
     dispatcher.include_router(editing.router)
     dispatcher.include_router(settings_handlers.router)
