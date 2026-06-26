@@ -10,6 +10,14 @@ Telegram-бот для сбора чеков, распознавания рас�
 4. Установи зависимости: `pip install -r requirements.txt`.
 5. Запусти бота: `python main.py`.
 
+На Windows удобнее запускать через виртуальное окружение:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe main.py
+```
+
 OCR можно поставить отдельно, когда нужен автопарсинг чеков:
 
 ```powershell
