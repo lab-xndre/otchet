@@ -5,14 +5,19 @@ from __future__ import annotations
 from datetime import date
 from pathlib import Path
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery
 from aiogram.types import FSInputFile, Message
 
+from bot.keyboards import category_keyboard
+from bot.states import ReportState
 from config import get_settings
-from core.date_parser import parse_command_period_start
+from core.date_parser import parse_command_period_start, parse_date_text
 from database.db import connect
-from database.queries import category_totals, create_report, get_active_report, get_user_by_telegram_id, list_expenses
+from database.models import ExpenseDraft
+from database.queries import add_expense, category_totals, create_report, get_active_report, get_user_by_telegram_id, list_expenses
 from exporters.excel_exporter import build_excel_report
 from exporters.word_exporter import build_word_report
 
@@ -41,6 +46,71 @@ async def cmd_new_report(message: Message) -> None:
             title=period_start.strftime("%Y-%m"),
         )
     await message.answer(f"✅ Новый отчёт создан. ID: {report_id}")
+
+
+@router.message(Command("add"))
+async def cmd_add(message: Message, state: FSMContext) -> None:
+    """Начинает ручное добавление расхода без фотографии чека."""
+
+    user, connection = await _get_user_context(message)
+    if not user:
+        return
+    async with connection:
+        report = await get_active_report(connection, user.id)
+    if not report:
+        await message.answer("У тебя нет активного отчёта. Начни новый: /new_report")
+        return
+
+    await state.update_data(manual_user_id=user.id, manual_report_id=report.id)
+    await state.set_state(ReportState.waiting_manual_date)
+    await message.answer("Введите дату расхода: 22.01.2026 или слово сегодня.")
+
+
+@router.message(ReportState.waiting_manual_date)
+async def manual_date(message: Message, state: FSMContext) -> None:
+    """Сохраняет дату ручного расхода и просит сумму."""
+
+    parsed = parse_date_text(message.text or "", fallback=date.today())
+    if parsed is None:
+        await message.answer("Не понял дату. Пример: 22.01.2026 или сегодня.")
+        return
+    await state.update_data(manual_date=parsed.isoformat())
+    await state.set_state(ReportState.waiting_manual_amount)
+    await message.answer("Введите сумму расхода, например 5420.")
+
+
+@router.message(ReportState.waiting_manual_amount)
+async def manual_amount(message: Message, state: FSMContext) -> None:
+    """Сохраняет сумму ручного расхода и просит категорию."""
+
+    try:
+        amount = _parse_amount(message.text or "")
+    except ValueError as exc:
+        await message.answer(str(exc))
+        return
+    await state.update_data(manual_amount=amount)
+    await state.set_state(ReportState.waiting_manual_category)
+    await message.answer("Выберите категорию или напишите свою.", reply_markup=category_keyboard("manual_category"))
+
+
+@router.message(ReportState.waiting_manual_category)
+async def manual_category_text(message: Message, state: FSMContext) -> None:
+    """Сохраняет ручной расход с категорией, введённой текстом."""
+
+    category = (message.text or "").strip()
+    if not category:
+        await message.answer("Категория не может быть пустой.")
+        return
+    await _save_manual_expense(message, state, category)
+
+
+@router.callback_query(ReportState.waiting_manual_category, F.data.startswith("manual_category:"))
+async def manual_category_callback(callback: CallbackQuery, state: FSMContext) -> None:
+    """Сохраняет ручной расход с категорией из inline-кнопки."""
+
+    category = callback.data.split(":", maxsplit=1)[1]
+    await _save_manual_expense(callback.message, state, category)
+    await callback.answer()
 
 
 @router.message(Command("status"))
@@ -215,3 +285,41 @@ def _money(value: float) -> str:
     """Форматирует сумму для Telegram-сообщений."""
 
     return f"{float(value):,.0f}".replace(",", " ")
+
+
+async def _save_manual_expense(message: Message, state: FSMContext, category: str) -> None:
+    """Сохраняет расход, введённый вручную."""
+
+    data = await state.get_data()
+    draft = ExpenseDraft(
+        user_id=int(data["manual_user_id"]),
+        report_id=int(data["manual_report_id"]),
+        expense_date=date.fromisoformat(data["manual_date"]),
+        category=category,
+        amount=float(data["manual_amount"]),
+        manually_edited=True,
+        notes="manual",
+    )
+
+    app_settings = get_settings()
+    async with await connect(app_settings.database_path) as connection:
+        await add_expense(connection, draft)
+        report = await get_active_report(connection, draft.user_id)
+
+    await state.clear()
+    await message.answer(
+        f"✅ Расход добавлен вручную. Итого за месяц: {_money(report.total_expenses)} тг"
+    )
+
+
+def _parse_amount(raw_value: str) -> float:
+    """Преобразует пользовательскую сумму в число."""
+
+    cleaned = raw_value.strip().replace(" ", "").replace(",", ".")
+    try:
+        amount = float(cleaned)
+    except ValueError as exc:
+        raise ValueError("Сумма должна быть числом, например 5420.") from exc
+    if amount <= 0:
+        raise ValueError("Сумма должна быть больше нуля.")
+    return amount
