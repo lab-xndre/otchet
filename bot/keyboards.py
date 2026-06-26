@@ -104,3 +104,16 @@ def edit_field_keyboard(expense_id: int) -> InlineKeyboardMarkup:
             ],
         ]
     )
+
+
+def report_exists_keyboard(period_start: str) -> InlineKeyboardMarkup:
+    """Возвращает кнопки выбора при существующем активном отчёте."""
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="Продолжить текущий", callback_data="report:continue"),
+                InlineKeyboardButton(text="Создать новый", callback_data=f"report:create:{period_start}"),
+            ]
+        ]
+    )

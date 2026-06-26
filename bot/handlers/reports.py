@@ -11,7 +11,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery
 from aiogram.types import FSInputFile, Message
 
-from bot.keyboards import category_keyboard
+from bot.keyboards import category_keyboard, report_exists_keyboard
 from bot.states import ReportState
 from config import get_settings
 from core.date_parser import parse_command_period_start, parse_date_text
@@ -25,7 +25,7 @@ router = Router()
 
 
 @router.message(Command("new_report"))
-async def cmd_new_report(message: Message) -> None:
+async def cmd_new_report(message: Message, state: FSMContext) -> None:
     """Создаёт новый активный отчёт с указанной даты."""
 
     user, connection = await _get_user_context(message)
@@ -38,6 +38,15 @@ async def cmd_new_report(message: Message) -> None:
         except ValueError as exc:
             await message.answer(str(exc))
             return
+        active_report = await get_active_report(connection, user.id)
+        if active_report:
+            await state.update_data(pending_period_start=period_start.isoformat())
+            await message.answer(
+                f"У тебя уже есть активный отчёт: {active_report.title or active_report.period_start}.\n"
+                "Продолжить его или создать новый?",
+                reply_markup=report_exists_keyboard(period_start.isoformat()),
+            )
+            return
         report_id = await create_report(
             connection,
             user.id,
@@ -46,6 +55,43 @@ async def cmd_new_report(message: Message) -> None:
             title=period_start.strftime("%Y-%m"),
         )
     await message.answer(f"✅ Новый отчёт создан. ID: {report_id}")
+
+
+@router.callback_query(F.data.startswith("report:"))
+async def report_choice_callback(callback: CallbackQuery, state: FSMContext) -> None:
+    """Обрабатывает выбор при уже существующем активном отчёте."""
+
+    if callback.data == "report:continue":
+        await state.clear()
+        await callback.message.edit_text("Ок, продолжаем текущий активный отчёт.")
+        await callback.answer()
+        return
+
+    _, _, raw_period_start = callback.data.partition("report:create:")
+    try:
+        period_start = date.fromisoformat(raw_period_start)
+    except ValueError:
+        data = await state.get_data()
+        period_start = date.fromisoformat(data["pending_period_start"])
+
+    app_settings = get_settings()
+    async with await connect(app_settings.database_path) as connection:
+        user = await get_user_by_telegram_id(connection, str(callback.from_user.id))
+        if not user:
+            await callback.message.edit_text("Сначала зарегистрируйся: /register")
+            await callback.answer()
+            return
+        report_id = await create_report(
+            connection,
+            user.id,
+            period_start,
+            float(user.monthly_budget or 0),
+            title=period_start.strftime("%Y-%m"),
+        )
+
+    await state.clear()
+    await callback.message.edit_text(f"✅ Новый отчёт создан. ID: {report_id}")
+    await callback.answer()
 
 
 @router.message(Command("add"))
