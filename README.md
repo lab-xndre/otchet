@@ -44,6 +44,7 @@ Telegram-бот для сбора чеков, распознавания рас�
 - `/export both` — оба файла
 - `/history` — закрытые отчёты
 - `/help` — справка
+- `/whoami` — показать Telegram ID для настройки админа
 - `/admin users|stats|broadcast|delete_user` — команды владельца бота
 
 ## Хранение данных

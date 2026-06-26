@@ -91,6 +91,7 @@ def _help_text() -> str:
         "/export excel — Excel отчёт\n"
         "/export both — оба файла\n"
         "/history — закрытые отчёты\n"
+        "/whoami — показать мой Telegram ID\n"
         "/help — показать эту справку"
     )
 
@@ -141,6 +142,16 @@ async def handle_help(message: Message) -> None:
     """Отправляет краткую справку по текущему слою бота."""
 
     await message.answer(_help_text(), reply_markup=start_keyboard())
+
+
+@router.message(Command("whoami"))
+async def handle_whoami(message: Message) -> None:
+    """Показывает Telegram ID пользователя для настройки админ-доступа."""
+
+    if message.from_user is None:
+        await message.answer("Не удалось определить Telegram ID.")
+        return
+    await message.answer(f"Ваш Telegram ID: {message.from_user.id}")
 
 
 @router.message(Command("register"))
