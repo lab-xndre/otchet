@@ -6,6 +6,7 @@ from datetime import date
 from pathlib import Path
 
 from aiogram import F, Router
+from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
@@ -172,7 +173,7 @@ async def category_callback(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
 
 
-@router.message(~F.photo)
+@router.message(StateFilter(None), ~F.photo)
 async def handle_non_photo(message: Message) -> None:
     """Отвечает на произвольный текст, который не является командой или фото."""
 
