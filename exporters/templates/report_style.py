@@ -12,7 +12,7 @@ class WordStyles:
     font_name: str = "Times New Roman"
     font_size_pt: int = 12
     title_size_pt: int = 16
-    table_font_size_pt: int = 11
+    table_font_size_pt: int = 12
     receipt_height_cm: float = 3.5
 
 
@@ -31,4 +31,3 @@ class ExcelStyles:
 
 WORD_STYLES = WordStyles()
 EXCEL_STYLES = ExcelStyles()
-

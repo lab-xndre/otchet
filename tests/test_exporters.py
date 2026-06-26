@@ -67,5 +67,7 @@ def test_build_excel_report_creates_expected_sheets(tmp_path) -> None:
     workbook = load_workbook(output)
     assert workbook.sheetnames == ["Отчёт", "Сводка по категориям"]
     assert workbook["Отчёт"]["A1"].value.startswith("ОТЧЁТ О РАСХОДАХ")
+    assert workbook["Отчёт"]["A7"].value == "22.01.2026"
     assert workbook["Отчёт"]["B7"].value == "Питание"
     assert workbook["Сводка по категориям"]["A1"].value == "Категория"
+    assert workbook["Сводка по категориям"]["B2"].value.startswith("=SUMIF")

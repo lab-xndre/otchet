@@ -17,11 +17,33 @@ from .templates.report_style import EXCEL_STYLES
 
 logger = logging.getLogger(__name__)
 
+MONTHS_RU = {
+    1: "Январь",
+    2: "Февраль",
+    3: "Март",
+    4: "Апрель",
+    5: "Май",
+    6: "Июнь",
+    7: "Июль",
+    8: "Август",
+    9: "Сентябрь",
+    10: "Октябрь",
+    11: "Ноябрь",
+    12: "Декабрь",
+}
+
 
 def _format_amount(amount: float) -> str:
     """Возвращает сумму в стандартном для отчёта формате."""
 
     return f"{amount:,.2f}".replace(",", " ").replace(".", ",")
+
+
+def _format_period(report: Report) -> str:
+    """Формирует русское название периода для заголовка."""
+
+    month_name = MONTHS_RU.get(report.period_start.month, str(report.period_start.month))
+    return f"{month_name} {report.period_start.year}"
 
 
 def _build_category_totals(expenses: Sequence[Expense]) -> list[tuple[str, float]]:
@@ -59,7 +81,7 @@ def build_excel_report(
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
 
     report_sheet.merge_cells("A1:D1")
-    report_sheet["A1"] = f"ОТЧЁТ О РАСХОДАХ — {user_full_name}"
+    report_sheet["A1"] = f"ОТЧЁТ О РАСХОДАХ — {user_full_name} — {_format_period(report)}"
     report_sheet["A1"].fill = title_fill
     report_sheet["A1"].font = white_font
     report_sheet["A1"].alignment = Alignment(horizontal="center")
@@ -85,7 +107,7 @@ def build_excel_report(
 
     start_row = header_row + 1
     for index, expense in enumerate(expenses, start=start_row):
-        report_sheet.cell(index, 1, expense.expense_date.isoformat())
+        report_sheet.cell(index, 1, expense.expense_date.strftime("%d.%m.%Y"))
         report_sheet.cell(index, 2, expense.category)
         amount_cell = report_sheet.cell(index, 3, expense.amount)
         amount_cell.number_format = EXCEL_STYLES.currency_format
@@ -121,10 +143,7 @@ def build_excel_report(
 
     balance_row = total_row + 1
     report_sheet.cell(balance_row, 2, "ОСТАТОК")
-    if expenses:
-        report_sheet.cell(balance_row, 3, f"=B3-C{total_row}")
-    else:
-        report_sheet.cell(balance_row, 3, report.budget)
+    report_sheet.cell(balance_row, 3, f"=B3-C{total_row}")
     report_sheet.cell(balance_row, 3).number_format = EXCEL_STYLES.currency_format
     for column in range(1, 5):
         cell = report_sheet.cell(balance_row, column)
@@ -140,24 +159,20 @@ def build_excel_report(
     report_sheet.column_dimensions["D"].width = 18
 
     category_totals = _build_category_totals(expenses)
-    summary_sheet.append(["Категория", "Сумма", "% от бюджета", "% от расходов"])
+    summary_sheet.append(["Категория", "Сумма", "% от бюджета"])
     for cell in summary_sheet[1]:
         cell.fill = header_fill
         cell.font = bold_font
         cell.border = border
         cell.alignment = Alignment(horizontal="center")
 
-    for row_index, (category, total) in enumerate(category_totals, start=2):
+    for row_index, (category, _total) in enumerate(category_totals, start=2):
         summary_sheet.cell(row_index, 1, category)
-        total_cell = summary_sheet.cell(row_index, 2, total)
+        total_cell = summary_sheet.cell(row_index, 2, f'=SUMIF(Отчёт!B:B,A{row_index},Отчёт!C:C)')
         total_cell.number_format = EXCEL_STYLES.currency_format
-        budget_share = total / report.budget if report.budget else 0.0
-        expense_share = total / report.total_expenses if report.total_expenses else 0.0
-        summary_sheet.cell(row_index, 3, budget_share)
-        summary_sheet.cell(row_index, 4, expense_share)
+        summary_sheet.cell(row_index, 3, f"=IF(Отчёт!$B$3>0,B{row_index}/Отчёт!$B$3,0)")
         summary_sheet.cell(row_index, 3).number_format = EXCEL_STYLES.percent_format
-        summary_sheet.cell(row_index, 4).number_format = EXCEL_STYLES.percent_format
-        for column in range(1, 5):
+        for column in range(1, 4):
             cell = summary_sheet.cell(row_index, column)
             cell.border = border
             if column > 1:
@@ -165,13 +180,11 @@ def build_excel_report(
 
     summary_total_row = len(category_totals) + 2
     summary_sheet.cell(summary_total_row, 1, "ИТОГО")
-    summary_sheet.cell(summary_total_row, 2, report.total_expenses)
-    summary_sheet.cell(summary_total_row, 3, (report.total_expenses / report.budget) if report.budget else 0.0)
-    summary_sheet.cell(summary_total_row, 4, 1.0 if report.total_expenses else 0.0)
+    summary_sheet.cell(summary_total_row, 2, f"=SUM(B2:B{summary_total_row - 1})")
+    summary_sheet.cell(summary_total_row, 3, f"=IF(Отчёт!$B$3>0,B{summary_total_row}/Отчёт!$B$3,0)")
     summary_sheet.cell(summary_total_row, 2).number_format = EXCEL_STYLES.currency_format
     summary_sheet.cell(summary_total_row, 3).number_format = EXCEL_STYLES.percent_format
-    summary_sheet.cell(summary_total_row, 4).number_format = EXCEL_STYLES.percent_format
-    for column in range(1, 5):
+    for column in range(1, 4):
         cell = summary_sheet.cell(summary_total_row, column)
         cell.fill = total_fill
         cell.font = bold_font
@@ -180,7 +193,6 @@ def build_excel_report(
     summary_sheet.column_dimensions["A"].width = 28
     summary_sheet.column_dimensions["B"].width = 14
     summary_sheet.column_dimensions["C"].width = 14
-    summary_sheet.column_dimensions["D"].width = 14
 
     percent_range = f"C2:C{max(2, summary_total_row - 1)}"
     if summary_total_row > 2:

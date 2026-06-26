@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 
 from aiogram import F, Router
-from aiogram.filters import Command
+from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
@@ -30,6 +30,7 @@ router = Router()
 async def cmd_edit(message: Message, state: FSMContext) -> None:
     """Начинает редактирование записи по номеру из команды /list."""
 
+    await state.clear()
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) != 2 or not parts[1].isdigit():
         await message.answer("Используйте: /edit номер_из_списка, например /edit 3")
@@ -47,11 +48,14 @@ async def cmd_edit(message: Message, state: FSMContext) -> None:
     )
 
 
-@router.callback_query(F.data.startswith("edit:field:"))
+@router.callback_query(StateFilter(EditExpenseState.waiting_field), F.data.startswith("edit:field:"))
 async def edit_field_callback(callback: CallbackQuery, state: FSMContext) -> None:
     """Запоминает выбранное поле и просит новое значение."""
 
     _, _, raw_expense_id, field = callback.data.split(":", maxsplit=3)
+    if field not in {"date", "amount", "category"} or not raw_expense_id.isdigit():
+        await callback.answer()
+        return
     await state.update_data(edit_expense_id=int(raw_expense_id), edit_field=field)
     await state.set_state(EditExpenseState.waiting_new_value)
 
@@ -76,7 +80,7 @@ async def edit_cancel_callback(callback: CallbackQuery, state: FSMContext) -> No
     await callback.answer()
 
 
-@router.callback_query(F.data.startswith("edit_category:"))
+@router.callback_query(StateFilter(EditExpenseState.waiting_new_value), F.data.startswith("edit_category:"))
 async def edit_category_callback(callback: CallbackQuery, state: FSMContext) -> None:
     """Обновляет категорию через inline-кнопку."""
 
@@ -93,9 +97,10 @@ async def edit_new_value(message: Message, state: FSMContext) -> None:
 
 
 @router.message(Command("delete"))
-async def cmd_delete(message: Message) -> None:
+async def cmd_delete(message: Message, state: FSMContext) -> None:
     """Просит подтвердить удаление расхода по номеру из /list."""
 
+    await state.clear()
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) != 2 or not parts[1].isdigit():
         await message.answer("Используйте: /delete номер_из_списка, например /delete 3")

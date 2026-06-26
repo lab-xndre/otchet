@@ -1,4 +1,4 @@
-"""Приём, распознавание и подтверждение чеков."""
+"""Прием, распознавание и подтверждение чеков."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ router = Router()
 
 @router.message(StateFilter(None), F.photo)
 async def handle_receipt_photo(message: Message, state: FSMContext) -> None:
-    """Скачивает фото чека, распознаёт данные и просит подтверждение."""
+    """Скачивает фото чека, распознает данные и просит подтверждение."""
 
     app_settings = get_settings()
     async with await connect(app_settings.database_path) as connection:
@@ -88,7 +88,7 @@ async def handle_receipt_photo(message: Message, state: FSMContext) -> None:
     if ocr_failed:
         await state.set_state(ReceiptState.waiting_amount_edit)
         await message.answer(
-            "😔 Не смог уверенно прочитать сумму на чеке. Введите сумму вручную, например 5324."
+            "Не смог уверенно прочитать сумму на чеке. Введите сумму вручную, например 5324."
         )
         return
 
@@ -96,7 +96,7 @@ async def handle_receipt_photo(message: Message, state: FSMContext) -> None:
     await message.answer(_draft_text(await state.get_data()), reply_markup=receipt_confirmation_keyboard())
 
 
-@router.callback_query(F.data.startswith("receipt:"))
+@router.callback_query(StateFilter(ReceiptState.waiting_confirm), F.data.startswith("receipt:"))
 async def receipt_callback(callback: CallbackQuery, state: FSMContext) -> None:
     """Обрабатывает inline-кнопки подтверждения чека."""
 
@@ -105,16 +105,23 @@ async def receipt_callback(callback: CallbackQuery, state: FSMContext) -> None:
         await _save_draft(callback, state)
     elif action == "cancel":
         await state.clear()
-        await callback.message.edit_text("Чек отменён.")
+        if callback.message is not None:
+            await callback.message.edit_text("Чек отменён.")
     elif action == "edit_date":
         await state.set_state(ReceiptState.waiting_date_edit)
-        await callback.message.answer("Введите новую дату: 22.01.2026, 2026-01-22 или сегодня.")
+        if callback.message is not None:
+            await callback.message.answer("Введите новую дату: 22.01.2026, 2026-01-22 или сегодня.")
     elif action == "edit_amount":
         await state.set_state(ReceiptState.waiting_amount_edit)
-        await callback.message.answer("Введите новую сумму.")
+        if callback.message is not None:
+            await callback.message.answer("Введите новую сумму.")
     elif action == "edit_category":
         await state.set_state(ReceiptState.waiting_category_edit)
-        await callback.message.answer("Выберите категорию или напишите свою.", reply_markup=category_keyboard("receipt_category"))
+        if callback.message is not None:
+            await callback.message.answer(
+                "Выберите категорию или напишите свою.",
+                reply_markup=category_keyboard("receipt_category"),
+            )
     await callback.answer()
 
 
@@ -161,7 +168,7 @@ async def edit_receipt_category(message: Message, state: FSMContext) -> None:
     await message.answer(_draft_text(await state.get_data()), reply_markup=receipt_confirmation_keyboard())
 
 
-@router.callback_query(F.data.startswith("receipt_category:"))
+@router.callback_query(StateFilter(ReceiptState.waiting_category_edit), F.data.startswith("receipt_category:"))
 async def category_callback(callback: CallbackQuery, state: FSMContext) -> None:
     """Обновляет категорию через inline-кнопку."""
 
@@ -184,10 +191,16 @@ async def handle_non_photo(message: Message) -> None:
 
 
 async def _save_draft(callback: CallbackQuery, state: FSMContext) -> None:
-    """Сохраняет подтверждённый черновик в базу данных."""
+    """Сохраняет подтверждённый черновик в базе данных."""
 
     data = await state.get_data()
-    draft = data["draft"]
+    draft = data.get("draft")
+    if not draft:
+        await state.clear()
+        if callback.message is not None:
+            await callback.message.edit_text("Черновик чека не найден. Отправь фото заново.")
+        return
+
     expense = ExpenseDraft(
         user_id=draft["user_id"],
         report_id=draft["report_id"],
@@ -206,9 +219,10 @@ async def _save_draft(callback: CallbackQuery, state: FSMContext) -> None:
         await add_expense(connection, expense)
         report = await get_active_report(connection, expense.user_id)
     await state.clear()
-    await callback.message.edit_text(
-        f"✅ Добавлено! Итого за месяц: {float(report.total_expenses):,.0f} тг".replace(",", " ")
-    )
+    if callback.message is not None:
+        await callback.message.edit_text(
+            f"✅ Добавлено! Итого за месяц: {float(report.total_expenses):,.0f} тг".replace(",", " ")
+        )
 
 
 async def _update_draft_field(state: FSMContext, key: str, value) -> None:

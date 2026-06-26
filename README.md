@@ -18,6 +18,24 @@ python -m venv .venv
 .\.venv\Scripts\python.exe main.py
 ```
 
+Или одной командой:
+
+```powershell
+.\run_bot.ps1
+```
+
+Для запуска с OCR:
+
+```powershell
+.\run_bot.ps1 -WithOcr
+```
+
+Если нужно заново обновить зависимости:
+
+```powershell
+.\run_bot.ps1 -Reinstall
+```
+
 OCR можно поставить отдельно, когда нужен автопарсинг чеков:
 
 ```powershell

@@ -21,18 +21,18 @@ from .templates.report_style import WORD_STYLES
 logger = logging.getLogger(__name__)
 
 MONTHS_RU = {
-    1: "января",
-    2: "февраля",
-    3: "марта",
-    4: "апреля",
-    5: "мая",
-    6: "июня",
-    7: "июля",
-    8: "августа",
-    9: "сентября",
-    10: "октября",
-    11: "ноября",
-    12: "декабря",
+    1: "Январь",
+    2: "Февраль",
+    3: "Март",
+    4: "Апрель",
+    5: "Май",
+    6: "Июнь",
+    7: "Июль",
+    8: "Август",
+    9: "Сентябрь",
+    10: "Октябрь",
+    11: "Ноябрь",
+    12: "Декабрь",
 }
 
 
@@ -75,6 +75,12 @@ def _format_amount(amount: float) -> str:
     return f"{amount:,.2f}".replace(",", " ").replace(".", ",")
 
 
+def _format_date(value) -> str:
+    """Возвращает дату в формате отчёта DD.MM.YYYY."""
+
+    return value.strftime("%d.%m.%Y")
+
+
 def _format_period(report: Report) -> str:
     """Формирует русское название периода для заголовка."""
 
@@ -94,6 +100,8 @@ def build_word_report(
     output.parent.mkdir(parents=True, exist_ok=True)
 
     document = Document()
+    document.styles["Normal"].font.name = WORD_STYLES.font_name
+    document.styles["Normal"].font.size = Pt(WORD_STYLES.font_size_pt)
     section = document.sections[0]
     section.orientation = WD_ORIENT.LANDSCAPE
     section.page_width, section.page_height = section.page_height, section.page_width
@@ -110,7 +118,7 @@ def build_word_report(
     run.font.size = Pt(WORD_STYLES.title_size_pt)
 
     info = document.add_paragraph()
-    info.add_run(f"Период: {report.period_start.isoformat()}").bold = True
+    info.add_run(f"Период: {_format_date(report.period_start)}").bold = True
     info.add_run(f"   Бюджет: {_format_amount(report.budget)}   ")
     info.add_run(f"Итог: {_format_amount(report.total_expenses)}   ")
     info.add_run(f"Остаток: {_format_amount(report.balance)}")
@@ -126,7 +134,7 @@ def build_word_report(
 
     for expense in expenses:
         row = table.add_row().cells
-        row[0].text = expense.expense_date.isoformat()
+        row[0].text = _format_date(expense.expense_date)
         row[1].text = expense.category
         row[2].text = _format_amount(expense.amount)
         row[3].text = ""

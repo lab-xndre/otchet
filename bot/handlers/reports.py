@@ -6,7 +6,7 @@ from datetime import date
 from pathlib import Path
 
 from aiogram import F, Router
-from aiogram.filters import Command
+from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery
 from aiogram.types import FSInputFile, Message
@@ -28,6 +28,7 @@ router = Router()
 async def cmd_new_report(message: Message, state: FSMContext) -> None:
     """Создаёт новый активный отчёт с указанной даты."""
 
+    await state.clear()
     user, connection = await _get_user_context(message)
     if not user:
         return
@@ -40,6 +41,7 @@ async def cmd_new_report(message: Message, state: FSMContext) -> None:
             return
         active_report = await get_active_report(connection, user.id)
         if active_report:
+            await state.set_state(ReportState.waiting_period_start)
             await state.update_data(pending_period_start=period_start.isoformat())
             await message.answer(
                 f"У тебя уже есть активный отчёт: {active_report.title or active_report.period_start}.\n"
@@ -57,9 +59,13 @@ async def cmd_new_report(message: Message, state: FSMContext) -> None:
     await message.answer(f"✅ Новый отчёт создан. ID: {report_id}")
 
 
-@router.callback_query(F.data.startswith("report:"))
+@router.callback_query(StateFilter(ReportState.waiting_period_start), F.data.startswith("report:"))
 async def report_choice_callback(callback: CallbackQuery, state: FSMContext) -> None:
     """Обрабатывает выбор при уже существующем активном отчёте."""
+
+    if callback.message is None:
+        await callback.answer()
+        return
 
     if callback.data == "report:continue":
         await state.clear()
@@ -72,7 +78,13 @@ async def report_choice_callback(callback: CallbackQuery, state: FSMContext) -> 
         period_start = date.fromisoformat(raw_period_start)
     except ValueError:
         data = await state.get_data()
-        period_start = date.fromisoformat(data["pending_period_start"])
+        pending_period_start = data.get("pending_period_start")
+        if not pending_period_start:
+            await state.clear()
+            await callback.message.edit_text("Не удалось восстановить дату нового отчёта. Начни заново через /new_report.")
+            await callback.answer()
+            return
+        period_start = date.fromisoformat(pending_period_start)
 
     app_settings = get_settings()
     async with await connect(app_settings.database_path) as connection:
@@ -98,6 +110,7 @@ async def report_choice_callback(callback: CallbackQuery, state: FSMContext) -> 
 async def cmd_add(message: Message, state: FSMContext) -> None:
     """Начинает ручное добавление расхода без фотографии чека."""
 
+    await state.clear()
     user, connection = await _get_user_context(message)
     if not user:
         return
