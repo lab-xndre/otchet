@@ -26,6 +26,9 @@ async def cmd_budget(message: Message) -> None:
     except ValueError:
         await message.answer("Бюджет должен быть числом.")
         return
+    if budget <= 0:
+        await message.answer("Бюджет должен быть больше нуля.")
+        return
 
     app_settings = get_settings()
     async with await connect(app_settings.database_path) as connection:
