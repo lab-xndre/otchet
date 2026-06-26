@@ -73,6 +73,12 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
+Перед деплоем можно выполнить быструю проверку окружения:
+
+```powershell
+python healthcheck.py
+```
+
 ## Админ-панель
 
 Добавь в `.env` переменную `ADMIN_TELEGRAM_ID` со своим Telegram ID.
