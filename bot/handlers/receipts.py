@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import date
 from pathlib import Path
 
@@ -22,6 +23,8 @@ from database.models import ExpenseDraft
 from database.queries import add_expense, get_active_report, get_user_by_telegram_id
 
 router = Router()
+
+MAX_RECEIPT_PHOTO_BYTES = 10 * 1024 * 1024
 
 
 @router.message(StateFilter(None), F.photo)
@@ -46,6 +49,10 @@ async def handle_receipt_photo(message: Message, state: FSMContext) -> None:
         processed_dir.mkdir(parents=True, exist_ok=True)
 
         photo = message.photo[-1]
+        if photo.file_size and photo.file_size > MAX_RECEIPT_PHOTO_BYTES:
+            await message.answer("Фото слишком большое. Сожми его или сделай новое до 10 MB.")
+            return
+
         original_path = original_dir / f"{photo.file_unique_id}.jpg"
         processed_path = processed_dir / f"{photo.file_unique_id}.jpg"
         await message.bot.download(photo, destination=original_path)
@@ -218,10 +225,20 @@ async def _save_draft(callback: CallbackQuery, state: FSMContext) -> None:
     async with await connect(app_settings.database_path) as connection:
         await add_expense(connection, expense)
         report = await get_active_report(connection, expense.user_id)
+        cursor = await connection.execute(
+            "SELECT COUNT(*) AS total FROM expenses WHERE report_id = ?",
+            (expense.report_id,),
+        )
+        row = await cursor.fetchone()
+        expense_count = int(row["total"] if row else 0)
     await state.clear()
     if callback.message is not None:
         await callback.message.edit_text(
-            f"✅ Добавлено! Итого за месяц: {float(report.total_expenses):,.0f} тг".replace(",", " ")
+            (
+                "✅ Добавлено! "
+                f"Итого за месяц: {float(report.total_expenses):,.0f} тг "
+                f"(записей: {expense_count})"
+            ).replace(",", " ")
         )
 
 
@@ -239,9 +256,10 @@ def _draft_text(data: dict) -> str:
 
     draft = data["draft"]
     amount = f"{float(draft['amount']):,.0f}".replace(",", " ")
+    expense_date = date.fromisoformat(draft["expense_date"]).strftime("%d.%m.%Y")
     return (
         "📋 Распознано из чека:\n"
-        f"📅 Дата: {draft['expense_date']}\n"
+        f"📅 Дата: {expense_date}\n"
         f"💰 Сумма: {amount} тг\n"
         f"📂 Категория: {draft['category']}"
     )
@@ -279,6 +297,6 @@ def _parse_amount(value: str) -> float:
         amount = float(cleaned)
     except ValueError as exc:
         raise ValueError("Сумма должна быть числом, например 5324.") from exc
-    if amount <= 0:
+    if not math.isfinite(amount) or amount <= 0:
         raise ValueError("Сумма должна быть больше нуля.")
     return amount
