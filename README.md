@@ -18,7 +18,7 @@ Telegram-бот для сбора чеков, распознавания рас�
 2. В Railway выбери `Deploy from GitHub repo`.
 3. Добавь переменную окружения `TELEGRAM_BOT_TOKEN`.
 4. Для хранения файлов подключи persistent volume и укажи `STORAGE_DIR`.
-5. Start command: `python main.py`.
+5. Start command уже указан в `railway.json`: `python main.py`.
 
 ### Render
 
