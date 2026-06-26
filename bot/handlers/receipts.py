@@ -49,8 +49,11 @@ async def handle_receipt_photo(message: Message, state: FSMContext) -> None:
         await message.bot.download(photo, destination=original_path)
         process_receipt_image(original_path, processed_path)
 
+        ocr_failed = False
         try:
             receipt_data = read_and_extract(processed_path)
+            if receipt_data.amount <= 0:
+                ocr_failed = True
             category, category_score = await guess_category(
                 connection,
                 user.id,
@@ -60,6 +63,7 @@ async def handle_receipt_photo(message: Message, state: FSMContext) -> None:
         except Exception:
             receipt_data = _manual_receipt_data()
             category, category_score = "Прочее", 0.0
+            ocr_failed = True
 
         await state.update_data(
             draft={
@@ -75,8 +79,16 @@ async def handle_receipt_photo(message: Message, state: FSMContext) -> None:
                 "telegram_file_id": photo.file_id,
                 "manually_edited": False,
                 "category_score": category_score,
+                "ocr_failed": ocr_failed,
             }
         )
+
+    if ocr_failed:
+        await state.set_state(ReceiptState.waiting_amount_edit)
+        await message.answer(
+            "😔 Не смог уверенно прочитать сумму на чеке. Введите сумму вручную, например 5324."
+        )
+        return
 
     await state.set_state(ReceiptState.waiting_confirm)
     await message.answer(_draft_text(await state.get_data()), reply_markup=receipt_confirmation_keyboard())
