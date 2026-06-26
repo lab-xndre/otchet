@@ -90,6 +90,7 @@ def _help_text() -> str:
         "/export word — Word отчёт\n"
         "/export excel — Excel отчёт\n"
         "/export both — оба файла\n"
+        "/close_report — закрыть текущий отчёт\n"
         "/history — закрытые отчёты\n"
         "/whoami — показать мой Telegram ID\n"
         "/help — показать эту справку"

@@ -17,7 +17,7 @@ from config import get_settings
 from core.date_parser import parse_command_period_start, parse_date_text
 from database.db import connect
 from database.models import ExpenseDraft
-from database.queries import add_expense, category_totals, create_report, get_active_report, get_user_by_telegram_id, list_expenses
+from database.queries import add_expense, category_totals, close_report, create_report, get_active_report, get_user_by_telegram_id, list_expenses
 from exporters.excel_exporter import build_excel_report
 from exporters.word_exporter import build_word_report
 
@@ -175,6 +175,25 @@ async def cmd_status(message: Message) -> None:
         f"📊 {report.title or report.period_start} | "
         f"Расходов: {_money(report.total_expenses)} тг | "
         f"Остаток: {_money(report.balance)} тг"
+    )
+
+
+@router.message(Command("close_report"))
+async def cmd_close_report(message: Message) -> None:
+    """Закрывает текущий активный отчёт."""
+
+    user, connection = await _get_user_context(message)
+    if not user:
+        return
+    async with connection:
+        report = await get_active_report(connection, user.id)
+        if not report:
+            await message.answer("У тебя нет активного отчёта. Начни новый: /new_report")
+            return
+        await close_report(connection, report.id, period_end=date.today())
+    await message.answer(
+        f"✅ Отчёт закрыт: {report.title or report.period_start}. "
+        "Теперь он доступен в /history."
     )
 
 

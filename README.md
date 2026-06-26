@@ -58,6 +58,7 @@ pip install -r requirements-ocr.txt
 - `/export word` — Word отчёт
 - `/export excel` — Excel отчёт
 - `/export both` — оба файла
+- `/close_report` — закрыть текущий отчёт
 - `/history` — закрытые отчёты
 - `/help` — справка
 - `/whoami` — показать Telegram ID для настройки админа
