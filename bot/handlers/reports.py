@@ -17,7 +17,7 @@ from config import get_settings
 from core.date_parser import parse_command_period_start, parse_date_text
 from database.db import connect
 from database.models import ExpenseDraft
-from database.queries import add_expense, category_totals, close_report, create_report, get_active_report, get_user_by_telegram_id, list_expenses
+from database.queries import add_expense, category_totals, close_report, create_report, get_active_report, get_user_by_telegram_id, list_expenses, list_reports
 from exporters.excel_exporter import build_excel_report
 from exporters.word_exporter import build_word_report
 
@@ -266,23 +266,20 @@ async def cmd_history(message: Message) -> None:
     if not user:
         return
     async with connection:
-        cursor = await connection.execute(
-            """
-            SELECT title, period_start, total_expenses, balance
-            FROM reports
-            WHERE user_id = ? AND status = 'closed'
-            ORDER BY period_start DESC
-            """,
-            (user.id,),
-        )
-        reports = await cursor.fetchall()
+        reports = [
+            report
+            for report in await list_reports(connection, user.id, limit=10)
+            if report.status == "closed"
+        ]
     if not reports:
         await message.answer("Закрытых отчётов пока нет.")
         return
     await message.answer(
         "\n".join(
-            f"{row['title'] or row['period_start']} | Расходы: {_money(row['total_expenses'])} | Остаток: {_money(row['balance'])}"
-            for row in reports
+            f"{index}. {report.title or report.period_start} | "
+            f"Расходы: {_money(report.total_expenses)} тг | "
+            f"Остаток: {_money(report.balance)} тг"
+            for index, report in enumerate(reports, start=1)
         )
     )
 
