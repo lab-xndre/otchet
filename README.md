@@ -1,0 +1,62 @@
+# Автоотчёты
+
+Telegram-бот для сбора чеков, распознавания расходов и генерации Word/Excel отчётов с фотографиями чеков.
+
+## Быстрый старт за 5 шагов
+
+1. Создай бота через `@BotFather` в Telegram и получи токен.
+2. Скопируй `.env.example` в `.env`.
+3. Укажи `TELEGRAM_BOT_TOKEN=твой_токен`.
+4. Установи зависимости: `pip install -r requirements.txt`.
+5. Запусти бота: `python main.py`.
+
+## Деплой на бесплатный хостинг
+
+### Railway
+
+1. Создай приватный GitHub-репозиторий и отправь туда проект.
+2. В Railway выбери `Deploy from GitHub repo`.
+3. Добавь переменную окружения `TELEGRAM_BOT_TOKEN`.
+4. Для хранения файлов подключи persistent volume и укажи `STORAGE_DIR`.
+5. Start command: `python main.py`.
+
+### Render
+
+1. Создай `Background Worker`.
+2. Подключи GitHub-репозиторий.
+3. Build command: `pip install -r requirements.txt`.
+4. Start command: `python main.py`.
+5. Добавь `TELEGRAM_BOT_TOKEN` и при необходимости `ADMIN_TELEGRAM_ID`.
+
+## Команды
+
+- `/start` — приветствие
+- `/register` — регистрация пользователя
+- `/login PIN` — вход по PIN
+- `/new_report DD.MM` — новый отчёт
+- `/status` — краткая сводка
+- `/list` — список расходов
+- `/categories` — расходы по категориям
+- `/budget сумма` — изменить бюджет
+- `/export word` — Word отчёт
+- `/export excel` — Excel отчёт
+- `/export both` — оба файла
+- `/history` — закрытые отчёты
+- `/help` — справка
+
+## Хранение данных
+
+- SQLite база создаётся автоматически при первом запуске.
+- Оригиналы чеков сохраняются в `storage/receipts/[user_id]/[period]/original`.
+- Обработанные изображения сохраняются в `storage/receipts/[user_id]/[period]/processed`.
+- Готовые отчёты сохраняются в `storage/exports/[user_id]`.
+
+## Для передачи другу или коллеге
+
+Другой пользователь просто пишет боту `/start`, регистрируется через `/register` и ведёт свои отчёты. Данные пользователей разделены по Telegram ID.
+
+## Безопасность
+
+- Токены и ID администратора хранятся только в `.env`.
+- PIN-коды сохраняются в базе только в виде bcrypt-хеша.
+- Файлы базы данных, чеков и экспортов не должны попадать в git.

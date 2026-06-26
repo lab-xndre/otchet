@@ -1,0 +1,89 @@
+"""Клавиатуры Telegram-бота."""
+
+from __future__ import annotations
+
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
+
+
+DEFAULT_CATEGORIES = (
+    "Питание",
+    "Аренда кв",
+    "Логистика",
+    "Расходы кампуса",
+    "Закуп меро",
+    "Закуп мебели",
+    "Вода",
+    "Доставка",
+    "Мероприятие",
+    "Прочее",
+)
+
+
+def start_keyboard() -> ReplyKeyboardMarkup:
+    """Возвращает стартовую клавиатуру с входом, регистрацией и справкой."""
+
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="Зарегистрироваться"), KeyboardButton(text="Войти")],
+            [KeyboardButton(text="/help")],
+        ],
+        resize_keyboard=True,
+    )
+
+
+def cancel_keyboard() -> ReplyKeyboardMarkup:
+    """Возвращает клавиатуру с кнопкой отмены для пошаговых сценариев."""
+
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text="Отмена")]],
+        resize_keyboard=True,
+        one_time_keyboard=True,
+    )
+
+
+def receipt_confirmation_keyboard() -> InlineKeyboardMarkup:
+    """Возвращает inline-кнопки для подтверждения распознанного чека."""
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ Верно", callback_data="receipt:confirm"),
+                InlineKeyboardButton(text="✏️ Изменить дату", callback_data="receipt:edit_date"),
+            ],
+            [
+                InlineKeyboardButton(text="💰 Изменить сумму", callback_data="receipt:edit_amount"),
+                InlineKeyboardButton(text="📂 Категория", callback_data="receipt:edit_category"),
+            ],
+            [InlineKeyboardButton(text="❌ Отмена", callback_data="receipt:cancel")],
+        ]
+    )
+
+
+def category_keyboard(prefix: str = "category") -> InlineKeyboardMarkup:
+    """Возвращает inline-кнопки со стандартными категориями."""
+
+    rows = []
+    for index in range(0, len(DEFAULT_CATEGORIES), 2):
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=name,
+                    callback_data=f"{prefix}:{name}",
+                )
+                for name in DEFAULT_CATEGORIES[index : index + 2]
+            ]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def confirm_delete_keyboard(expense_id: int) -> InlineKeyboardMarkup:
+    """Возвращает кнопки подтверждения удаления расхода."""
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="Удалить", callback_data=f"delete:yes:{expense_id}"),
+                InlineKeyboardButton(text="Отмена", callback_data="delete:no"),
+            ]
+        ]
+    )
