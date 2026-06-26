@@ -64,24 +64,43 @@ async def cmd_status(message: Message) -> None:
 
 @router.message(Command("list"))
 async def cmd_list(message: Message) -> None:
-    """Показывает первые 10 расходов активного отчёта."""
+    """Показывает расходы активного отчёта с пагинацией по 10 записей."""
 
     user, connection = await _get_user_context(message)
     if not user:
         return
+    parts = (message.text or "").split(maxsplit=1)
+    try:
+        page = int(parts[1]) if len(parts) == 2 else 1
+    except ValueError:
+        await message.answer("Используйте: /list или /list 2")
+        return
+    if page < 1:
+        await message.answer("Номер страницы должен быть больше нуля.")
+        return
+
+    page_size = 10
+    offset = (page - 1) * page_size
     async with connection:
         report = await get_active_report(connection, user.id)
         if not report:
             await message.answer("У тебя нет активного отчёта. Начни новый: /new_report")
             return
-        expenses = await list_expenses(connection, report.id)
+        expenses = await list_expenses(connection, report.id, limit=page_size, offset=offset)
+        cursor = await connection.execute(
+            "SELECT COUNT(*) AS total FROM expenses WHERE report_id = ?",
+            (report.id,),
+        )
+        total = int((await cursor.fetchone())["total"])
     if not expenses:
-        await message.answer("В текущем отчёте пока нет расходов.")
+        await message.answer("В текущем отчёте пока нет расходов." if page == 1 else "На этой странице записей нет.")
         return
     rows = [
         f"{index}. {item.expense_date} | {item.category} | {_money(item.amount)} тг"
-        for index, item in enumerate(expenses, start=1)
+        for index, item in enumerate(expenses, start=offset + 1)
     ]
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    rows.append(f"\nСтраница {page}/{total_pages}. Следующая: /list {page + 1}" if page < total_pages else f"\nСтраница {page}/{total_pages}.")
     await message.answer("\n".join(rows))
 
 
