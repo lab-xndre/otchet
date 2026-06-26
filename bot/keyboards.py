@@ -87,3 +87,20 @@ def confirm_delete_keyboard(expense_id: int) -> InlineKeyboardMarkup:
             ]
         ]
     )
+
+
+def edit_field_keyboard(expense_id: int) -> InlineKeyboardMarkup:
+    """Возвращает кнопки выбора поля для редактирования расхода."""
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="Дата", callback_data=f"edit:field:{expense_id}:date"),
+                InlineKeyboardButton(text="Сумма", callback_data=f"edit:field:{expense_id}:amount"),
+            ],
+            [
+                InlineKeyboardButton(text="Категория", callback_data=f"edit:field:{expense_id}:category"),
+                InlineKeyboardButton(text="Отмена", callback_data="edit:cancel"),
+            ],
+        ]
+    )
