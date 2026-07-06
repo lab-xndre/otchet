@@ -224,6 +224,51 @@ class ActivityLog:
 
 
 @dataclass(slots=True)
+class PendingJob:
+    """A durable retry job stored in SQLite."""
+
+    id: int
+    job_type: str
+    status: str
+    payload_json: str
+    user_id: int | None = None
+    report_id: int | None = None
+    error_message: str | None = None
+    attempts: int = 0
+    next_retry_at: datetime | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    completed_at: datetime | None = None
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "PendingJob":
+        """Builds a ``PendingJob`` from a SQLite row."""
+
+        return cls(
+            id=int(_row_get(row, "id")),
+            job_type=str(_row_get(row, "job_type", "")),
+            status=str(_row_get(row, "status", "pending")),
+            user_id=(
+                int(_row_get(row, "user_id"))
+                if _row_get(row, "user_id") is not None
+                else None
+            ),
+            report_id=(
+                int(_row_get(row, "report_id"))
+                if _row_get(row, "report_id") is not None
+                else None
+            ),
+            payload_json=str(_row_get(row, "payload_json", "{}")),
+            error_message=_row_get(row, "error_message"),
+            attempts=int(_row_get(row, "attempts", 0)),
+            next_retry_at=_parse_datetime(_row_get(row, "next_retry_at")),
+            created_at=_parse_datetime(_row_get(row, "created_at")),
+            updated_at=_parse_datetime(_row_get(row, "updated_at")),
+            completed_at=_parse_datetime(_row_get(row, "completed_at")),
+        )
+
+
+@dataclass(slots=True)
 class ExpenseDraft:
     """Validated expense data before it is inserted into SQLite."""
 

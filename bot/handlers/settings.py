@@ -30,21 +30,33 @@ def _normalize_budget(raw_value: str) -> float | None:
     return round(budget, 2)
 
 
+def _budget_usage_text() -> str:
+    """Возвращает пример корректной команды бюджета."""
+
+    return "Используй команду с суммой, например: /budget 100000"
+
+
+def _telegram_id_missing_text() -> str:
+    """Возвращает понятный ответ, когда Telegram не передал отправителя."""
+
+    return "Не удалось определить Telegram ID. Открой личный чат с ботом и повтори команду."
+
+
 @router.message(Command("budget"))
 async def cmd_budget(message: Message) -> None:
     """Устанавливает новый месячный бюджет."""
 
+    if message.from_user is None:
+        await message.answer(_telegram_id_missing_text())
+        return
+
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) != 2:
-        await message.answer("Используйте: /budget 100000")
+        await message.answer(_budget_usage_text())
         return
     budget = _normalize_budget(parts[1])
     if budget is None:
-        await message.answer("Бюджет должен быть конечным числом больше нуля.")
-        return
-
-    if message.from_user is None:
-        await message.answer("Не удалось определить Telegram ID.")
+        await message.answer("Бюджет должен быть числом больше нуля. Пример: /budget 150000")
         return
 
     app_settings = get_settings()
@@ -54,4 +66,4 @@ async def cmd_budget(message: Message) -> None:
             await message.answer("Сначала зарегистрируйся: /register")
             return
         await update_budget(connection, user.id, budget)
-    await message.answer(f"✅ Бюджет обновлён: {budget:,.0f} тг".replace(",", " "))
+    await message.answer(f"Бюджет обновлён: {budget:,.0f} тг".replace(",", " "))

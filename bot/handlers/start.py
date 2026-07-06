@@ -17,7 +17,15 @@ from bot.keyboards import cancel_keyboard, start_keyboard
 from bot.states import LoginState, RegisterState
 from config import get_settings
 from database.db import connect
-from database.queries import create_user, get_user_by_telegram_id, verify_pin
+from database.queries import (
+    LOGIN_PIN_ALREADY_LINKED,
+    LOGIN_PIN_ATTACHED,
+    LOGIN_PIN_INVALID,
+    LOGIN_PIN_TELEGRAM_CONFLICT,
+    attach_telegram_id_by_pin,
+    create_user,
+    get_user_by_telegram_id,
+)
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -71,6 +79,12 @@ def _normalize_pin(raw_value: str) -> str | None:
     return None
 
 
+def _telegram_id_missing_text() -> str:
+    """Возвращает понятный ответ, когда Telegram не передал отправителя."""
+
+    return "Не удалось определить Telegram ID. Открой личный чат с ботом и повтори команду."
+
+
 def _help_text() -> str:
     """Собирает справку по командам бота."""
 
@@ -93,6 +107,7 @@ def _help_text() -> str:
         "/export both — оба файла\n"
         "/close_report — закрыть текущий отчёт\n"
         "/history — закрытые отчёты\n"
+        "/retry_pending — повторить сохранение чеков из очереди\n"
         "/admin — команды владельца, только для администратора\n"
         "/whoami — показать мой Telegram ID\n"
         "/help — показать эту справку"
@@ -109,20 +124,13 @@ async def _get_user(message: Message):
         return await get_user_by_telegram_id(connection, str(message.from_user.id))
 
 
-async def _touch_user_last_active(user_id: int) -> None:
-    """Обновляет время последней активности пользователя."""
-
-    async with open_database() as connection:
-        await connection.execute(
-            "UPDATE users SET last_active = CURRENT_TIMESTAMP WHERE id = ?",
-            (user_id,),
-        )
-        await connection.commit()
-
-
 @router.message(CommandStart())
 async def handle_start(message: Message) -> None:
     """Показывает приветствие и основную клавиатуру."""
+
+    if message.from_user is None:
+        await message.answer(_telegram_id_missing_text())
+        return
 
     user = await _get_user(message)
     if user is None:
@@ -152,7 +160,7 @@ async def handle_whoami(message: Message) -> None:
     """Показывает Telegram ID пользователя для настройки админ-доступа."""
 
     if message.from_user is None:
-        await message.answer("Не удалось определить Telegram ID.")
+        await message.answer(_telegram_id_missing_text())
         return
     await message.answer(f"Ваш Telegram ID: {message.from_user.id}")
 
@@ -163,6 +171,10 @@ async def handle_register(message: Message, state: FSMContext) -> None:
     """Запускает сценарий регистрации нового пользователя."""
 
     await state.clear()
+    if message.from_user is None:
+        await message.answer(_telegram_id_missing_text())
+        return
+
     user = await _get_user(message)
     if user is not None:
         await message.answer(
@@ -221,7 +233,7 @@ async def capture_registration_budget(message: Message, state: FSMContext) -> No
 
     if message.from_user is None:
         await state.clear()
-        await message.answer("Не удалось определить Telegram ID.")
+        await message.answer(_telegram_id_missing_text())
         return
 
     async with open_database() as connection:
@@ -249,12 +261,8 @@ async def handle_login(message: Message, state: FSMContext, command: CommandObje
     """Запускает сценарий входа по PIN."""
 
     await state.clear()
-    user = await _get_user(message)
-    if user is None:
-        await message.answer(
-            "Сначала нужно зарегистрироваться через /register.",
-            reply_markup=start_keyboard(),
-        )
+    if message.from_user is None:
+        await message.answer(_telegram_id_missing_text())
         return
 
     pin_argument = (command.args or "").strip() if command and command.args else ""
@@ -301,21 +309,48 @@ async def _process_login_pin(message: Message, state: FSMContext, pin: str) -> N
         await message.answer("PIN должен состоять ровно из 6 цифр.")
         return
 
-    user = await _get_user(message)
-    if user is None:
+    if message.from_user is None:
+        await state.clear()
+        await message.answer(_telegram_id_missing_text())
+        return
+
+    async with open_database() as connection:
+        login_status, user = await attach_telegram_id_by_pin(
+            connection=connection,
+            telegram_id=str(message.from_user.id),
+            pin=normalized_pin,
+        )
+
+    if login_status == LOGIN_PIN_TELEGRAM_CONFLICT:
         await state.clear()
         await message.answer(
-            "Профиль не найден. Сначала зарегистрируйся через /register.",
+            "Этот Telegram-аккаунт уже связан с другим профилем. "
+            "Я не буду перезаписывать привязку автоматически.",
             reply_markup=start_keyboard(),
         )
         return
 
-    if not verify_pin(normalized_pin, user.pin_hash):
+    if login_status == LOGIN_PIN_INVALID or user is None:
         await message.answer("PIN не подошёл. Попробуй ещё раз.")
         return
 
-    await _touch_user_last_active(user.id)
     await state.clear()
+    if login_status == LOGIN_PIN_ATTACHED:
+        await message.answer(
+            f"Вход подтверждён, {user.full_name}. "
+            "Этот Telegram-аккаунт теперь привязан к профилю.",
+            reply_markup=start_keyboard(),
+        )
+        return
+
+    if login_status == LOGIN_PIN_ALREADY_LINKED:
+        await message.answer(
+            f"Вход подтверждён, {user.full_name}. "
+            "Профиль уже привязан к этому Telegram-аккаунту.",
+            reply_markup=start_keyboard(),
+        )
+        return
+
     await message.answer(
         f"Вход подтверждён, {user.full_name}.",
         reply_markup=start_keyboard(),

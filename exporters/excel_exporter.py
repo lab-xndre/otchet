@@ -91,7 +91,6 @@ def build_excel_report(
     report_sheet["A3"] = "Бюджет"
     report_sheet["B3"] = report.budget
     report_sheet["A4"] = "Остаток"
-    report_sheet["B4"] = report.balance
 
     for cell in ("A2", "A3", "A4"):
         report_sheet[cell].font = bold_font
@@ -140,6 +139,10 @@ def build_excel_report(
         cell.font = bold_font
         cell.border = border
     report_sheet.cell(total_row, 3).number_format = EXCEL_STYLES.currency_format
+
+    report_sheet["B4"] = f"=B3-C{total_row}"
+    report_sheet["B3"].number_format = EXCEL_STYLES.currency_format
+    report_sheet["B4"].number_format = EXCEL_STYLES.currency_format
 
     balance_row = total_row + 1
     report_sheet.cell(balance_row, 2, "ОСТАТОК")

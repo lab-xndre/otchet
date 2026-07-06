@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import TracebackType
+from typing import Any, Self
 
 import aiosqlite
 
@@ -71,11 +73,29 @@ CREATE TABLE IF NOT EXISTS activity_log (
     timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS pending_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_type TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    report_id INTEGER REFERENCES reports(id) ON DELETE SET NULL,
+    payload_json TEXT NOT NULL,
+    error_message TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_retry_at TIMESTAMP,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    completed_at TIMESTAMP,
+    CHECK (status IN ('pending', 'processing', 'done', 'failed', 'cancelled'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_reports_user_status ON reports(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_reports_user_period ON reports(user_id, period_start DESC);
 CREATE INDEX IF NOT EXISTS idx_expenses_report_date ON expenses(report_id, expense_date, id);
 CREATE INDEX IF NOT EXISTS idx_expenses_user_category ON expenses(user_id, category);
 CREATE INDEX IF NOT EXISTS idx_activity_log_user_timestamp ON activity_log(user_id, timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_pending_jobs_status_next_retry ON pending_jobs(status, next_retry_at, id);
+CREATE INDEX IF NOT EXISTS idx_pending_jobs_user_status ON pending_jobs(user_id, status, id);
 """
 
 
@@ -88,14 +108,49 @@ async def _configure_connection(connection: aiosqlite.Connection) -> None:
     await connection.execute("PRAGMA busy_timeout = 5000")
 
 
-async def connect(database_path: Path) -> aiosqlite.Connection:
+class ManagedConnection:
+    """Lazy SQLite connection compatible with existing await/context usage."""
+
+    def __init__(self, database_path: Path) -> None:
+        self._database_path = database_path
+        self._connection: aiosqlite.Connection | None = None
+
+    def __await__(self):
+        return self._open().__await__()
+
+    async def __aenter__(self) -> Self:
+        await self._open()
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        if self._connection is not None:
+            await self._connection.close()
+            self._connection = None
+
+    def __getattr__(self, name: str) -> Any:
+        if self._connection is None:
+            raise RuntimeError("Database connection is not open.")
+        return getattr(self._connection, name)
+
+    async def _open(self) -> Self:
+        if self._connection is None:
+            self._database_path.parent.mkdir(parents=True, exist_ok=True)
+            connection = await aiosqlite.connect(self._database_path)
+            connection.row_factory = aiosqlite.Row
+            await _configure_connection(connection)
+            self._connection = connection
+        return self
+
+
+def connect(database_path: Path) -> ManagedConnection:
     """Opens an SQLite connection with app-specific defaults."""
 
-    database_path.parent.mkdir(parents=True, exist_ok=True)
-    connection = await aiosqlite.connect(database_path)
-    connection.row_factory = aiosqlite.Row
-    await _configure_connection(connection)
-    return connection
+    return ManagedConnection(database_path)
 
 
 async def init_db(database_path: Path) -> None:

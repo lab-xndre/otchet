@@ -1,8 +1,28 @@
+# Local secrets and machine-specific settings
 .env
+.env.*
+!.env.example
+
+# Runtime data: SQLite DB, receipts, generated reports, logs
 autoreports.db
-storage/receipts/
-storage/exports/
+*.db
+*.sqlite
+*.sqlite3
+storage/
 logs/
+*.log
+*.docx
+*.xlsx
+
+# Local credentials and private key material
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+
+# Python/dev artifacts
 __pycache__/
 *.py[cod]
 .pytest_cache/

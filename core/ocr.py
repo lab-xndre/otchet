@@ -48,6 +48,7 @@ class ReceiptData:
 
     receipt_date: date
     amount: float
+    amount_options: tuple[float, ...]
     merchant: str | None
     raw_text: str
     confidence: float | None
@@ -217,9 +218,13 @@ def read_and_extract(image_path: Path) -> ReceiptData:
     """Запускает OCR и возвращает дату, сумму, продавца и сырой текст."""
 
     result = ReceiptOCR().read_image(image_path)
+    amount_options = parse_amounts(result.text)
+    if result.detected_amount is not None and all(abs(result.detected_amount - option) > 0.009 for option in amount_options):
+        amount_options = (float(result.detected_amount), *amount_options)
     return ReceiptData(
         receipt_date=date.fromisoformat(result.detected_date) if result.detected_date else date.today(),
         amount=float(result.detected_amount or 0),
+        amount_options=amount_options,
         merchant=result.detected_merchant,
         raw_text=result.text,
         confidence=result.confidence,

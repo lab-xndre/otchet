@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+import json
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -10,7 +11,21 @@ from typing import Any, Iterable, Mapping
 import aiosqlite
 import bcrypt
 
-from database.models import DEFAULT_CATEGORIES, ActivityLog, Category, Expense, ExpenseDraft, Report, User
+from database.models import (
+    DEFAULT_CATEGORIES,
+    ActivityLog,
+    Category,
+    Expense,
+    ExpenseDraft,
+    PendingJob,
+    Report,
+    User,
+)
+
+LOGIN_PIN_ATTACHED = "attached"
+LOGIN_PIN_ALREADY_LINKED = "already_linked"
+LOGIN_PIN_INVALID = "invalid"
+LOGIN_PIN_TELEGRAM_CONFLICT = "telegram_conflict"
 
 
 def generate_pin() -> str:
@@ -94,6 +109,61 @@ def _expense_params(draft: ExpenseDraft) -> tuple[Any, ...]:
         draft.notes,
         draft.telegram_file_id,
     )
+
+
+def _pending_receipt_payload(draft: ExpenseDraft) -> dict[str, Any]:
+    """Serializes an ``ExpenseDraft`` for durable retry."""
+
+    return {
+        "user_id": draft.user_id,
+        "report_id": draft.report_id,
+        "expense_date": draft.expense_date.isoformat(),
+        "category": draft.category,
+        "amount": float(draft.amount),
+        "receipt_original_path": path_to_db(draft.receipt_original_path),
+        "receipt_processed_path": path_to_db(draft.receipt_processed_path),
+        "ocr_raw_text": draft.ocr_raw_text,
+        "ocr_confidence": draft.ocr_confidence,
+        "manually_edited": bool(draft.manually_edited),
+        "notes": draft.notes,
+        "telegram_file_id": draft.telegram_file_id,
+    }
+
+
+def _expense_draft_from_payload(payload: Mapping[str, Any]) -> ExpenseDraft:
+    """Rebuilds an ``ExpenseDraft`` from pending job payload."""
+
+    return ExpenseDraft(
+        user_id=int(payload["user_id"]),
+        report_id=int(payload["report_id"]),
+        expense_date=date.fromisoformat(str(payload["expense_date"])),
+        category=str(payload["category"]),
+        amount=float(payload["amount"]),
+        receipt_original_path=path_from_db(payload.get("receipt_original_path")),
+        receipt_processed_path=path_from_db(payload.get("receipt_processed_path")),
+        ocr_raw_text=payload.get("ocr_raw_text"),
+        ocr_confidence=(
+            float(payload["ocr_confidence"])
+            if payload.get("ocr_confidence") is not None
+            else None
+        ),
+        manually_edited=bool(payload.get("manually_edited")),
+        notes=payload.get("notes"),
+        telegram_file_id=payload.get("telegram_file_id"),
+    )
+
+
+def _status_filter(statuses: str | Iterable[str] | None) -> tuple[list[str], str]:
+    """Normalizes pending job status filters for parameterized SQL."""
+
+    if statuses is None:
+        values: list[str] = []
+    elif isinstance(statuses, str):
+        values = [statuses]
+    else:
+        values = [str(status) for status in statuses]
+    placeholders = ", ".join("?" for _ in values)
+    return values, placeholders
 
 
 async def ensure_default_categories(
@@ -238,6 +308,95 @@ async def get_user_by_telegram_id(
     )
     row = await cursor.fetchone()
     return User.from_row(row) if row else None
+
+
+async def get_any_user_by_telegram_id(
+    connection: aiosqlite.Connection,
+    telegram_id: str,
+) -> User | None:
+    """Fetches any user bound to a Telegram id, including inactive rows."""
+
+    cursor = await connection.execute(
+        """
+        SELECT *
+        FROM users
+        WHERE telegram_id = ?
+        ORDER BY is_active DESC, id DESC
+        LIMIT 1
+        """,
+        (telegram_id,),
+    )
+    row = await cursor.fetchone()
+    return User.from_row(row) if row else None
+
+
+async def get_active_user_by_pin(
+    connection: aiosqlite.Connection,
+    pin: str,
+) -> User | None:
+    """Finds an active user whose bcrypt PIN hash matches ``pin``."""
+
+    cursor = await connection.execute(
+        "SELECT * FROM users WHERE is_active = 1 ORDER BY id ASC"
+    )
+    rows = await cursor.fetchall()
+    for row in rows:
+        user = User.from_row(row)
+        try:
+            if verify_pin(pin, user.pin_hash):
+                return user
+        except ValueError:
+            continue
+    return None
+
+
+async def attach_telegram_id_by_pin(
+    connection: aiosqlite.Connection,
+    telegram_id: str,
+    pin: str,
+) -> tuple[str, User | None]:
+    """Binds ``telegram_id`` to the active profile protected by ``pin``.
+
+    The function never overwrites a profile already bound to the incoming
+    Telegram id. It returns a small status code so handlers can keep UX clear
+    without leaking which unrelated profile exists.
+    """
+
+    target_user = await get_active_user_by_pin(connection, pin)
+    if target_user is None:
+        return LOGIN_PIN_INVALID, None
+
+    existing_user = await get_any_user_by_telegram_id(connection, telegram_id)
+    if existing_user is not None:
+        if existing_user.is_active and existing_user.id == target_user.id:
+            await touch_user(connection, target_user.id)
+            refreshed = await get_user_by_id(connection, target_user.id)
+            return LOGIN_PIN_ALREADY_LINKED, refreshed or target_user
+        return LOGIN_PIN_TELEGRAM_CONFLICT, None
+
+    try:
+        cursor = await connection.execute(
+            """
+            UPDATE users
+            SET telegram_id = ?,
+                last_active = CURRENT_TIMESTAMP
+            WHERE id = ? AND is_active = 1
+            """,
+            (telegram_id, target_user.id),
+        )
+        if cursor.rowcount == 0:
+            await connection.rollback()
+            return LOGIN_PIN_INVALID, None
+        await log_action(connection, target_user.id, "login_attach", "Telegram ID updated by PIN login")
+        await connection.commit()
+        refreshed = await get_user_by_id(connection, target_user.id)
+        return LOGIN_PIN_ATTACHED, refreshed or target_user
+    except aiosqlite.IntegrityError:
+        await connection.rollback()
+        return LOGIN_PIN_TELEGRAM_CONFLICT, None
+    except Exception:
+        await connection.rollback()
+        raise
 
 
 async def set_user_active(
@@ -459,6 +618,163 @@ async def add_expense(connection: aiosqlite.Connection, draft: ExpenseDraft) -> 
         return expense_id
     except Exception:
         await connection.rollback()
+        raise
+
+
+async def create_pending_job(
+    connection: aiosqlite.Connection,
+    job_type: str,
+    payload: Mapping[str, Any],
+    user_id: int | None = None,
+    report_id: int | None = None,
+    error_message: str | None = None,
+    status: str = "pending",
+) -> int:
+    """Stores a durable job for later manual or scheduled retry."""
+
+    try:
+        cursor = await connection.execute(
+            """
+            INSERT INTO pending_jobs (
+                job_type, status, user_id, report_id, payload_json, error_message
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                job_type,
+                status,
+                user_id,
+                report_id,
+                json.dumps(dict(payload), sort_keys=True),
+                error_message,
+            ),
+        )
+        job_id = int(cursor.lastrowid)
+        await log_action(connection, user_id, "pending_job_created", f"job_id={job_id};type={job_type}")
+        await connection.commit()
+        return job_id
+    except Exception:
+        await connection.rollback()
+        raise
+
+
+async def enqueue_pending_receipt(
+    connection: aiosqlite.Connection,
+    draft: ExpenseDraft,
+    error_message: str | None = None,
+) -> int:
+    """Stores a receipt expense draft that failed to save."""
+
+    return await create_pending_job(
+        connection,
+        job_type="receipt_expense",
+        payload=_pending_receipt_payload(draft),
+        user_id=draft.user_id,
+        report_id=draft.report_id,
+        error_message=error_message,
+    )
+
+
+async def get_pending_job(connection: aiosqlite.Connection, job_id: int) -> PendingJob | None:
+    """Fetches one pending job by id."""
+
+    cursor = await connection.execute("SELECT * FROM pending_jobs WHERE id = ?", (job_id,))
+    row = await cursor.fetchone()
+    return PendingJob.from_row(row) if row else None
+
+
+async def list_pending_jobs(
+    connection: aiosqlite.Connection,
+    user_id: int | None = None,
+    job_type: str | None = None,
+    statuses: str | Iterable[str] | None = ("pending", "failed"),
+    limit: int | None = 20,
+    offset: int | None = 0,
+) -> list[PendingJob]:
+    """Lists durable jobs that can be inspected or retried."""
+
+    filters: list[str] = []
+    params: list[Any] = []
+    status_values, status_placeholders = _status_filter(statuses)
+    if status_values:
+        filters.append(f"status IN ({status_placeholders})")
+        params.extend(status_values)
+    if user_id is not None:
+        filters.append("user_id = ?")
+        params.append(user_id)
+    if job_type is not None:
+        filters.append("job_type = ?")
+        params.append(job_type)
+
+    where_sql = f"WHERE {' AND '.join(filters)}" if filters else ""
+    params.extend([_normalize_limit(limit, default=20, maximum=100), _normalize_offset(offset)])
+    cursor = await connection.execute(
+        f"""
+        SELECT *
+        FROM pending_jobs
+        {where_sql}
+        ORDER BY created_at ASC, id ASC
+        LIMIT ? OFFSET ?
+        """,
+        params,
+    )
+    return [PendingJob.from_row(row) for row in await cursor.fetchall()]
+
+
+async def retry_pending_receipt(connection: aiosqlite.Connection, job_id: int) -> int:
+    """Retries a queued receipt expense and marks the job result."""
+
+    job = await get_pending_job(connection, job_id)
+    if job is None:
+        raise ValueError("Pending job was not found.")
+    if job.job_type != "receipt_expense":
+        raise ValueError("Pending job is not a receipt expense.")
+    if job.status == "done":
+        raise ValueError("Pending job is already done.")
+
+    payload = json.loads(job.payload_json)
+    draft = _expense_draft_from_payload(payload)
+    try:
+        await connection.execute(
+            """
+            UPDATE pending_jobs
+            SET status = 'processing',
+                attempts = attempts + 1,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (job_id,),
+        )
+        await connection.commit()
+        expense_id = await add_expense(connection, draft)
+        await connection.execute(
+            """
+            UPDATE pending_jobs
+            SET status = 'done',
+                error_message = NULL,
+                completed_at = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (job_id,),
+        )
+        await log_action(connection, draft.user_id, "pending_receipt_retried", f"job_id={job_id};expense_id={expense_id}")
+        await connection.commit()
+        return expense_id
+    except Exception as exc:
+        await connection.rollback()
+        await connection.execute(
+            """
+            UPDATE pending_jobs
+            SET status = 'failed',
+                error_message = ?,
+                next_retry_at = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (str(exc), job_id),
+        )
+        await connection.commit()
         raise
 
 

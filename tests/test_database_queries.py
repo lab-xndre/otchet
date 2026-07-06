@@ -8,7 +8,7 @@ from pathlib import Path
 
 from database.db import SCHEMA, connect
 from database.models import ExpenseDraft
-from database.queries import add_expense, get_report_by_id
+from database.queries import add_expense, get_report_by_id, list_user_categories
 
 
 def _run(coro):
@@ -78,3 +78,44 @@ def test_add_expense_rejects_report_owned_by_another_user(tmp_path) -> None:
     assert expense_count == 0
     assert total_expenses == 0
     assert balance == 2000
+
+
+def test_add_expense_updates_only_own_report_and_category_usage(tmp_path) -> None:
+    """A valid expense updates the owner's report totals and category usage."""
+
+    database_path = tmp_path / "autoreports.db"
+    _run(_seed_two_users_with_reports(database_path))
+
+    async def _insert_and_fetch_state() -> tuple[int, float, float, int, float, float]:
+        async with await connect(database_path) as connection:
+            draft = ExpenseDraft(
+                user_id=1,
+                report_id=1,
+                expense_date=date(2026, 6, 10),
+                category="Food",
+                amount=125,
+            )
+            expense_id = await add_expense(connection, draft)
+            own_report = await get_report_by_id(connection, 1)
+            other_report = await get_report_by_id(connection, 2)
+            categories = await list_user_categories(connection, 1)
+            food = next(category for category in categories if category.name == "Food")
+            assert own_report is not None
+            assert other_report is not None
+            return (
+                expense_id,
+                own_report.total_expenses,
+                own_report.balance,
+                int(food.usage_count),
+                other_report.total_expenses,
+                other_report.balance,
+            )
+
+    expense_id, own_total, own_balance, food_usage, other_total, other_balance = _run(_insert_and_fetch_state())
+
+    assert expense_id == 1
+    assert own_total == 125
+    assert own_balance == 875
+    assert food_usage == 1
+    assert other_total == 0
+    assert other_balance == 2000

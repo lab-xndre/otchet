@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from aiogram import Router
 from aiogram.filters import Command
@@ -19,8 +20,9 @@ logger = logging.getLogger(__name__)
 async def cmd_admin(message: Message) -> None:
     """Обрабатывает команды владельца бота."""
 
-    if not _is_admin(message):
-        await message.answer("Эта команда доступна только администратору.")
+    guard_message = _admin_guard_message(message)
+    if guard_message is not None:
+        await message.answer(guard_message)
         return
 
     parts = (message.text or "").split(maxsplit=2)
@@ -31,8 +33,14 @@ async def cmd_admin(message: Message) -> None:
     action = parts[1].lower()
     payload = parts[2] if len(parts) == 3 else ""
     if action == "users":
+        if payload:
+            await message.answer("Команда не принимает дополнительные параметры. Используй: /admin users")
+            return
         await _send_users(message)
     elif action == "stats":
+        if payload:
+            await message.answer("Команда не принимает дополнительные параметры. Используй: /admin stats")
+            return
         await _send_stats(message)
     elif action == "broadcast":
         await _broadcast(message, payload)
@@ -42,11 +50,23 @@ async def cmd_admin(message: Message) -> None:
         await message.answer(_admin_help())
 
 
+def _admin_guard_message(message: Message) -> str | None:
+    """Возвращает причину отказа или None, если отправитель является админом."""
+
+    admin_id = get_settings().admin_telegram_id
+    if not admin_id:
+        return "Админ-доступ не настроен. Укажи ADMIN_TELEGRAM_ID в переменных окружения."
+    if message.from_user is None:
+        return "Не удалось определить Telegram ID. Открой личный чат с ботом и повтори команду."
+    if str(message.from_user.id) != str(admin_id):
+        return "Эта команда доступна только администратору."
+    return None
+
+
 def _is_admin(message: Message) -> bool:
     """Проверяет Telegram ID отправителя по ADMIN_TELEGRAM_ID."""
 
-    admin_id = get_settings().admin_telegram_id
-    return bool(admin_id and message.from_user and str(message.from_user.id) == str(admin_id))
+    return _admin_guard_message(message) is None
 
 
 def _admin_help() -> str:
@@ -131,6 +151,11 @@ async def _broadcast(message: Message, payload: str) -> None:
         await message.answer("Используйте: /admin broadcast текст сообщения")
         return
 
+    bot = _get_message_bot(message)
+    if bot is None:
+        await message.answer("Не удалось получить доступ к Telegram API для рассылки. Повтори команду позже.")
+        return
+
     settings = get_settings()
     async with await connect(settings.database_path) as connection:
         cursor = await connection.execute(
@@ -142,7 +167,7 @@ async def _broadcast(message: Message, payload: str) -> None:
     failed = 0
     for user in users:
         try:
-            await message.bot.send_message(chat_id=user["telegram_id"], text=text)
+            await bot.send_message(chat_id=user["telegram_id"], text=text)
             sent += 1
         except Exception as exc:
             failed += 1
@@ -155,7 +180,7 @@ async def _delete_user(message: Message, payload: str) -> None:
     """Удаляет пользователя и связанные данные через каскады SQLite."""
 
     raw_user_id = payload.strip()
-    if not raw_user_id.isdigit():
+    if not raw_user_id.isdigit() or int(raw_user_id) <= 0:
         await message.answer("Используйте: /admin delete_user id")
         return
 
@@ -173,6 +198,15 @@ async def _delete_user(message: Message, payload: str) -> None:
         await connection.commit()
 
     await message.answer(f"Пользователь удалён: {user['full_name']}")
+
+
+def _get_message_bot(message: Message) -> Any | None:
+    """Безопасно достаёт bot из Message для тестов и редких контекстов без bot."""
+
+    try:
+        return message.bot
+    except (AttributeError, RuntimeError):
+        return None
 
 
 def _money(value: float) -> str:

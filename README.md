@@ -8,7 +8,7 @@ Telegram-бот для сбора чеков, учета расходов и г�
 
 1. Создайте бота через `@BotFather` и получите токен.
 2. Скопируйте `.env.example` в `.env`.
-3. Заполните `TELEGRAM_BOT_TOKEN`.
+3. Заполните `TELEGRAM_BOT_TOKEN` только в локальном `.env`.
 4. Запустите:
 
 ```powershell
@@ -49,6 +49,8 @@ python -m venv .venv
 
 Базовый набор переменных находится в `.env.example`.
 
+В `.env.example` должны быть только имена переменных и безопасные примеры. Реальные токены, пароли, OAuth client secrets и приватные ключи храните только в локальном `.env`, переменных окружения Railway/Render или менеджере секретов.
+
 - `TELEGRAM_BOT_TOKEN` - токен Telegram-бота. Обязателен.
 - `ADMIN_TELEGRAM_ID` - Telegram ID владельца бота. Нужен только для админ-команд.
 - `DATABASE_PATH` - путь к SQLite-базе.
@@ -63,7 +65,7 @@ STORAGE_DIR=storage
 LOG_LEVEL=INFO
 ```
 
-Для Railway/Render с постоянным диском лучше указывать пути внутри mounted volume, например `/data/autoreports.db` и `/data/storage`.
+Для Railway/Render с постоянным диском лучше указывать пути внутри mounted volume. Ниже в разделах Railway и Render приведены конкретные примеры mount path.
 
 ## Проверка перед деплоем
 
@@ -88,27 +90,33 @@ LOG_LEVEL=INFO
 
 Проект запускается как worker-процесс без веб-сервера.
 
-`railway.json` задает production-команду:
+`railway.json` задает Railpack-сборку, установку OCR-зависимостей и production-команду:
 
 ```json
 {
+  "build": {
+    "builder": "RAILPACK",
+    "buildCommand": "pip install -r requirements-ocr.txt"
+  },
   "deploy": {
     "startCommand": "python -u main.py"
   }
 }
 ```
 
+Такой режим ставит `requirements.txt`, PaddleOCR и PaddlePaddle, потому что `requirements-ocr.txt` включает базовые зависимости через `-r requirements.txt`. Если бесплатный хостинг не вытянет тяжелую OCR-сборку, можно временно заменить build command на `pip install -r requirements.txt`: бот продолжит работать, но будет просить вводить сумму вручную, когда OCR недоступен.
+
 Настройка Railway:
 
 1. Подключите GitHub-репозиторий.
 2. Убедитесь, что корневая папка сервиса указывает на папку проекта `autoreports`, если репозиторий содержит несколько проектов.
-3. Добавьте переменные окружения:
+3. Добавьте переменные окружения в разделе Variables. Не вставляйте секреты в код, README или чат:
    - `TELEGRAM_BOT_TOKEN`
    - `ADMIN_TELEGRAM_ID`, если нужны админ-команды
    - `DATABASE_PATH`
    - `STORAGE_DIR`
    - `LOG_LEVEL`
-4. Если данные должны сохраняться между перезапусками, подключите persistent volume.
+4. Если данные должны сохраняться между перезапусками, подключите persistent volume. Railway автоматически передает путь volume в `RAILWAY_VOLUME_MOUNT_PATH`, но для этого проекта проще явно задать `DATABASE_PATH` и `STORAGE_DIR`.
 5. Для volume используйте, например:
 
 ```env
@@ -123,25 +131,44 @@ LOG_LEVEL=INFO
 
 На Render создавайте сервис типа `Background Worker`.
 
-Рекомендуемые настройки:
+Рекомендуемые настройки для полного режима с OCR:
 
 - Runtime: Python 3
-- Build command: `pip install -r requirements.txt`
+- Build command: `pip install -r requirements-ocr.txt`
 - Start command: `python -u main.py`
 
-Если нужен OCR, build command можно заменить на:
+Для облегченного режима без автоматического OCR build command можно заменить на:
 
 ```bash
-pip install -r requirements-ocr.txt
+pip install -r requirements.txt
 ```
 
-Для постоянного хранения подключите Render Disk и направьте туда пути:
+В облегченном режиме бот не падает: если распознавание недоступно, он попросит ввести сумму вручную.
+
+Для постоянного хранения подключите Render Disk и направьте туда пути. Render сохраняет между деплоями только файлы внутри mount path диска; остальная файловая система временная.
 
 ```env
-DATABASE_PATH=/data/autoreports.db
-STORAGE_DIR=/data/storage
+DATABASE_PATH=/var/data/autoreports.db
+STORAGE_DIR=/var/data/storage
 LOG_LEVEL=INFO
 ```
+
+Если при создании диска выбран другой mount path, используйте его вместо `/var/data`.
+
+## Публикация в GitHub из Codex
+
+Локальная копия может иметь коммиты, которых еще нет на GitHub. Самый быстрый безопасный способ публикации из этой среды - авторизовать Git Credential Manager через device flow:
+
+```powershell
+git credential-manager github login --device --username urazbayevi2404-droid
+git push
+```
+
+Команда не требует передавать пароль в чат: она показывает одноразовый код и ссылку GitHub, где нужно подтвердить вход в браузере. После успешной авторизации следующие `git push` обычно выполняются без повторного входа.
+
+Для GitHub, Railway, Render и Google-аккаунтов используйте OAuth/device-flow авторизацию в браузере или официальные коннекторы. Не передавайте логины, пароли, recovery codes, PAT-токены и приватные ключи в чат или файлы репозитория.
+
+GitHub Connector в Codex подходит для чтения репозитория, PR и точечных изменений файлов через API. Для публикации уже созданной локальной истории коммитов быстрее и надежнее использовать обычный `git push` после device-flow авторизации.
 
 ## Procfile
 
@@ -167,6 +194,7 @@ worker: python -u main.py
 - `/export both` - оба файла.
 - `/close_report` - закрыть текущий отчет.
 - `/history` - закрытые отчеты.
+- `/retry_pending` - повторить сохранение чеков, которые попали в очередь после временной ошибки.
 - `/help` - справка.
 - `/whoami` - показать Telegram ID для настройки администратора.
 - `/admin users|stats|broadcast|delete_user` - команды владельца бота.
@@ -177,6 +205,7 @@ worker: python -u main.py
 - Оригиналы чеков сохраняются в `storage/receipts/[user_id]/[period]/original`.
 - Обработанные изображения сохраняются в `storage/receipts/[user_id]/[period]/processed`.
 - Готовые отчеты сохраняются в `storage/exports/[user_id]`.
+- Если подтвержденный чек временно не удалось записать в базу, бот сохраняет черновик в SQLite-очередь `pending_jobs`; пользователь может повторить сохранение командой `/retry_pending`.
 - Логи пишутся в `logs/`.
 
 В production для `DATABASE_PATH` и `STORAGE_DIR` используйте persistent volume/disk.
@@ -187,6 +216,7 @@ worker: python -u main.py
 - Храните `TELEGRAM_BOT_TOKEN` только в `.env` или переменных окружения платформы.
 - `ADMIN_TELEGRAM_ID` не является секретом уровня токена, но его тоже лучше держать в переменных окружения.
 - PIN-коды пользователей сохраняются в базе в виде bcrypt-хеша.
+- Перед публикацией проверяйте, что `git status` не показывает `.env`, `*.db`, `storage/`, `logs/`, `*.docx`, `*.xlsx`, `*.pem` или `*.key`.
 
 ## Разработка и тесты
 

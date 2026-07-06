@@ -223,9 +223,6 @@ async def cmd_close_report(message: Message) -> None:
 async def cmd_list(message: Message) -> None:
     """Показывает расходы активного отчёта с пагинацией по 10 записей."""
 
-    user, connection = await _get_user_context(message)
-    if not user:
-        return
     parts = (message.text or "").split(maxsplit=1)
     try:
         page = int(parts[1]) if len(parts) == 2 else 1
@@ -234,6 +231,10 @@ async def cmd_list(message: Message) -> None:
         return
     if page < 1:
         await message.answer("Номер страницы должен быть больше нуля.")
+        return
+
+    user, connection = await _get_user_context(message)
+    if not user:
         return
 
     page_size = 10

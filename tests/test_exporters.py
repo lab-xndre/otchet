@@ -64,6 +64,37 @@ def test_build_word_report_creates_docx(tmp_path) -> None:
     assert document.tables[0].cell(2, 2).text == "18 000,00"
 
 
+def test_build_excel_report_handles_empty_expense_list(tmp_path) -> None:
+    """An empty report still has totals, balance and a category summary sheet."""
+
+    output = build_excel_report(tmp_path / "empty.xlsx", _sample_report(), "User One", [])
+
+    workbook = load_workbook(output, data_only=False)
+    report_sheet = workbook[workbook.sheetnames[0]]
+    summary_sheet = workbook[workbook.sheetnames[1]]
+
+    assert report_sheet["B4"].value == "=B3-C7"
+    assert report_sheet["C7"].value == 0
+    assert report_sheet["C8"].value == "=B3-C7"
+    assert summary_sheet.max_row == 2
+    assert summary_sheet["B2"].value == "=SUM(B2:B1)"
+    assert summary_sheet["C2"].value.startswith("=IF(")
+
+
+def test_build_word_report_writes_period_budget_and_total_rows(tmp_path) -> None:
+    """Word export includes key report metadata and the final total row."""
+
+    output = build_word_report(tmp_path / "report.docx", _sample_report(), "User One", _sample_expenses())
+    document = Document(output)
+    all_text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+    table = document.tables[0]
+
+    assert "User One" in all_text
+    assert "100 000,00" in all_text
+    assert table.cell(1, 0).text == "22.01.2026"
+    assert table.cell(3, 2).text == "23 420,00"
+
+
 def test_build_excel_report_creates_expected_sheets(tmp_path) -> None:
     """Excel-экспорт создаёт лист отчёта и лист сводки."""
 
@@ -74,6 +105,8 @@ def test_build_excel_report_creates_expected_sheets(tmp_path) -> None:
     assert workbook["Отчёт"]["A1"].value.startswith("ОТЧЁТ О РАСХОДАХ")
     assert workbook["Отчёт"]["A7"].value == "22.01.2026"
     assert workbook["Отчёт"]["B7"].value == "Питание"
+    assert workbook["Отчёт"]["B4"].value == "=B3-C9"
     assert workbook["Отчёт"]["C9"].value == "=SUM(C7:C8)"
+    assert workbook["Отчёт"]["C10"].value == "=B3-C9"
     assert workbook["Сводка по категориям"]["A1"].value == "Категория"
     assert workbook["Сводка по категориям"]["B2"].value.startswith("=SUMIF")
