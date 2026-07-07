@@ -4,13 +4,18 @@ from __future__ import annotations
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
 
+from core.report_fields import RECEIPT_TYPES
+
 
 DEFAULT_CATEGORIES = (
     "Питание",
+    "Еда для активистов",
+    "Еда для организаторов",
     "Аренда кв",
     "Логистика",
     "Расходы кампуса",
     "Закуп меро",
+    "Закуп на мероприятие",
     "Закуп мебели",
     "Вода",
     "Доставка",
@@ -25,6 +30,19 @@ def start_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text="Зарегистрироваться"), KeyboardButton(text="Войти")],
+            [KeyboardButton(text="/help")],
+        ],
+        resize_keyboard=True,
+    )
+
+
+def main_menu_keyboard() -> ReplyKeyboardMarkup:
+    """Возвращает основное меню для зарегистрированного пользователя."""
+
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="Отправить чек"), KeyboardButton(text="Выдать отчет")],
+            [KeyboardButton(text="/status"), KeyboardButton(text="/categories")],
             [KeyboardButton(text="/help")],
         ],
         resize_keyboard=True,
@@ -74,6 +92,22 @@ def category_keyboard(prefix: str = "category") -> InlineKeyboardMarkup:
             ]
         )
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def receipt_type_keyboard(prefix: str = "receipt_type") -> InlineKeyboardMarkup:
+    """Возвращает inline-кнопки выбора типа чека для Excel-отчета."""
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=receipt_type.capitalize(),
+                    callback_data=f"{prefix}:{receipt_type}",
+                )
+                for receipt_type in RECEIPT_TYPES
+            ]
+        ]
+    )
 
 
 def confirm_delete_keyboard(expense_id: int) -> InlineKeyboardMarkup:

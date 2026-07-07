@@ -115,26 +115,28 @@ def test_core_flow_creates_database_expense_and_exports(tmp_path) -> None:
     assert excel_output.stat().st_size > 0
 
     document = Document(word_output)
-    document_text = "\n".join(paragraph.text for paragraph in document.paragraphs)
     word_table = document.tables[0]
-    assert "Smoke User" in document_text
-    assert "50 000,00" in document_text
+    assert word_table.cell(0, 0).text == "Дата"
+    assert word_table.cell(0, 1).text == "Основание расхода"
     assert word_table.cell(1, 0).text == "07.07.2026"
     assert word_table.cell(1, 1).text == "Food"
     assert word_table.cell(1, 2).text == "12 345,67"
+    assert word_table.cell(2, 1).text == "ИТОГО:"
     assert word_table.cell(2, 2).text == "12 345,67"
 
     workbook = load_workbook(excel_output, data_only=False)
     report_sheet = workbook[workbook.sheetnames[0]]
-    summary_sheet = workbook[workbook.sheetnames[1]]
-    assert "Smoke User" in report_sheet["A1"].value
-    assert report_sheet["B2"].value == "01.07.2026"
-    assert report_sheet["B3"].value == 50000
-    assert report_sheet["A7"].value == "07.07.2026"
-    assert report_sheet["B7"].value == "Food"
-    assert report_sheet["C7"].value == 12345.67
-    assert report_sheet["C8"].value == "=SUM(C7:C7)"
-    assert report_sheet["C9"].value == "=B3-C8"
-    assert len(report_sheet._images) == 1
-    assert summary_sheet["A2"].value == "Food"
-    assert summary_sheet["B2"].value.startswith("=SUMIF")
+    assert workbook.sheetnames == ["Отчет"]
+    assert report_sheet["A1"].value == "Дата"
+    assert report_sheet["B1"].value == "Тип чека"
+    assert report_sheet["C1"].value == "Сумма расхода (тенге)"
+    assert report_sheet["A2"].value == "07.07.2026"
+    assert report_sheet["B2"].value == "физический"
+    assert report_sheet["C2"].value == 12345.67
+    assert report_sheet["D2"].value == "Food"
+    assert report_sheet["E2"].value == "Food"
+    assert report_sheet["F2"].value == "Расходы кампуса"
+    assert report_sheet["C3"].value == "ИТОГ:"
+    assert report_sheet["D3"].value == "=SUM(C2:C2)"
+    assert report_sheet["E3"].value == "ОСТАТОК:"
+    assert report_sheet["F3"].value == "=50000.0-D3"

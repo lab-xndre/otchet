@@ -59,9 +59,10 @@ def test_build_word_report_creates_docx(tmp_path) -> None:
     assert output.exists()
     assert output.stat().st_size > 0
     document = Document(output)
-    assert document.paragraphs[0].text.startswith("ОТЧЁТ О РАСХОДАХ")
+    assert len(document.tables) == 1
+    assert document.tables[0].cell(0, 0).text == "Дата"
     assert document.tables[0].cell(1, 1).text == "Питание"
-    assert document.tables[0].cell(2, 2).text == "18 000,00"
+    assert document.tables[0].cell(2, 2).text == "18 000"
 
 
 def test_build_excel_report_handles_empty_expense_list(tmp_path) -> None:
@@ -71,14 +72,13 @@ def test_build_excel_report_handles_empty_expense_list(tmp_path) -> None:
 
     workbook = load_workbook(output, data_only=False)
     report_sheet = workbook[workbook.sheetnames[0]]
-    summary_sheet = workbook[workbook.sheetnames[1]]
-
-    assert report_sheet["B4"].value == "=B3-C7"
-    assert report_sheet["C7"].value == 0
-    assert report_sheet["C8"].value == "=B3-C7"
-    assert summary_sheet.max_row == 2
-    assert summary_sheet["B2"].value == "=SUM(B2:B1)"
-    assert summary_sheet["C2"].value.startswith("=IF(")
+    assert workbook.sheetnames == ["Отчет"]
+    assert report_sheet["A1"].value == "Дата"
+    assert report_sheet["C1"].value == "Сумма расхода (тенге)"
+    assert report_sheet["C2"].value == "ИТОГ:"
+    assert report_sheet["D2"].value == 0
+    assert report_sheet["E2"].value == "ОСТАТОК:"
+    assert report_sheet["F2"].value == "=100000.0-D2"
 
 
 def test_build_word_report_writes_period_budget_and_total_rows(tmp_path) -> None:
@@ -86,13 +86,13 @@ def test_build_word_report_writes_period_budget_and_total_rows(tmp_path) -> None
 
     output = build_word_report(tmp_path / "report.docx", _sample_report(), "User One", _sample_expenses())
     document = Document(output)
-    all_text = "\n".join(paragraph.text for paragraph in document.paragraphs)
     table = document.tables[0]
 
-    assert "User One" in all_text
-    assert "100 000,00" in all_text
     assert table.cell(1, 0).text == "22.01.2026"
-    assert table.cell(3, 2).text == "23 420,00"
+    assert table.cell(3, 1).text == "ИТОГО:"
+    assert table.cell(3, 2).text == "23 420"
+    assert table.cell(4, 1).text == "ОСТАТОК:"
+    assert table.cell(4, 2).text == "76 580"
 
 
 def test_build_excel_report_creates_expected_sheets(tmp_path) -> None:
@@ -101,12 +101,23 @@ def test_build_excel_report_creates_expected_sheets(tmp_path) -> None:
     output = build_excel_report(tmp_path / "report.xlsx", _sample_report(), "Тест Пользователь", _sample_expenses())
 
     workbook = load_workbook(output)
-    assert workbook.sheetnames == ["Отчёт", "Сводка по категориям"]
-    assert workbook["Отчёт"]["A1"].value.startswith("ОТЧЁТ О РАСХОДАХ")
-    assert workbook["Отчёт"]["A7"].value == "22.01.2026"
-    assert workbook["Отчёт"]["B7"].value == "Питание"
-    assert workbook["Отчёт"]["B4"].value == "=B3-C9"
-    assert workbook["Отчёт"]["C9"].value == "=SUM(C7:C8)"
-    assert workbook["Отчёт"]["C10"].value == "=B3-C9"
-    assert workbook["Сводка по категориям"]["A1"].value == "Категория"
-    assert workbook["Сводка по категориям"]["B2"].value.startswith("=SUMIF")
+    assert workbook.sheetnames == ["Отчет"]
+    sheet = workbook["Отчет"]
+    assert [sheet.cell(1, column).value for column in range(1, 7)] == [
+        "Дата",
+        "Тип чека",
+        "Сумма расхода (тенге)",
+        "Основание расхода",
+        "Статья",
+        "Целевое направление",
+    ]
+    assert sheet["A2"].value == "22.01.2026"
+    assert sheet["B2"].value == "физический"
+    assert sheet["C2"].value == 5420
+    assert sheet["D2"].value == "Питание"
+    assert sheet["E2"].value == "Питание организаторов"
+    assert sheet["F2"].value == "Расходы кампуса"
+    assert sheet["C4"].value == "ИТОГ:"
+    assert sheet["D4"].value == "=SUM(C2:C3)"
+    assert sheet["E4"].value == "ОСТАТОК:"
+    assert sheet["F4"].value == "=100000.0-D4"

@@ -45,6 +45,9 @@ CREATE TABLE IF NOT EXISTS expenses (
     expense_date DATE NOT NULL,
     category TEXT NOT NULL,
     amount REAL NOT NULL CHECK (amount >= 0),
+    receipt_type TEXT,
+    article TEXT,
+    target_direction TEXT,
     receipt_original_path TEXT,
     receipt_processed_path TEXT,
     ocr_raw_text TEXT,
@@ -158,4 +161,15 @@ async def init_db(database_path: Path) -> None:
 
     async with await connect(database_path) as connection:
         await connection.executescript(SCHEMA)
+        await _migrate_expense_report_fields(connection)
         await connection.commit()
+
+
+async def _migrate_expense_report_fields(connection: aiosqlite.Connection) -> None:
+    """Adds newer report columns to existing SQLite databases."""
+
+    cursor = await connection.execute("PRAGMA table_info(expenses)")
+    existing = {str(row["name"]) for row in await cursor.fetchall()}
+    for column_name in ("receipt_type", "article", "target_direction"):
+        if column_name not in existing:
+            await connection.execute(f"ALTER TABLE expenses ADD COLUMN {column_name} TEXT")

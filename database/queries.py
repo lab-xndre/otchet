@@ -101,6 +101,9 @@ def _expense_params(draft: ExpenseDraft) -> tuple[Any, ...]:
         draft.expense_date.isoformat(),
         normalize_category_name(draft.category),
         float(draft.amount),
+        draft.receipt_type,
+        draft.article,
+        draft.target_direction,
         path_to_db(draft.receipt_original_path),
         path_to_db(draft.receipt_processed_path),
         draft.ocr_raw_text,
@@ -120,6 +123,9 @@ def _pending_receipt_payload(draft: ExpenseDraft) -> dict[str, Any]:
         "expense_date": draft.expense_date.isoformat(),
         "category": draft.category,
         "amount": float(draft.amount),
+        "receipt_type": draft.receipt_type,
+        "article": draft.article,
+        "target_direction": draft.target_direction,
         "receipt_original_path": path_to_db(draft.receipt_original_path),
         "receipt_processed_path": path_to_db(draft.receipt_processed_path),
         "ocr_raw_text": draft.ocr_raw_text,
@@ -139,6 +145,9 @@ def _expense_draft_from_payload(payload: Mapping[str, Any]) -> ExpenseDraft:
         expense_date=date.fromisoformat(str(payload["expense_date"])),
         category=str(payload["category"]),
         amount=float(payload["amount"]),
+        receipt_type=payload.get("receipt_type"),
+        article=payload.get("article"),
+        target_direction=payload.get("target_direction"),
         receipt_original_path=path_from_db(payload.get("receipt_original_path")),
         receipt_processed_path=path_from_db(payload.get("receipt_processed_path")),
         ocr_raw_text=payload.get("ocr_raw_text"),
@@ -587,10 +596,11 @@ async def add_expense(connection: aiosqlite.Connection, draft: ExpenseDraft) -> 
             """
             INSERT INTO expenses (
                 report_id, user_id, expense_date, category, amount,
+                receipt_type, article, target_direction,
                 receipt_original_path, receipt_processed_path, ocr_raw_text,
                 ocr_confidence, manually_edited, notes, telegram_file_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             _expense_params(draft),
         )
@@ -819,6 +829,9 @@ async def update_expense(
         "expense_date",
         "category",
         "amount",
+        "receipt_type",
+        "article",
+        "target_direction",
         "receipt_original_path",
         "receipt_processed_path",
         "ocr_raw_text",

@@ -10,10 +10,13 @@ from typing import Any, Mapping
 
 DEFAULT_CATEGORIES: tuple[str, ...] = (
     "Питание",
+    "Еда для активистов",
+    "Еда для организаторов",
     "Аренда кв",
     "Логистика",
     "Расходы кампуса",
     "Закуп меро",
+    "Закуп на мероприятие",
     "Закуп мебели",
     "Вода",
     "Доставка",
@@ -136,6 +139,9 @@ class Expense:
     expense_date: date
     category: str
     amount: float
+    receipt_type: str | None = None
+    article: str | None = None
+    target_direction: str | None = None
     receipt_original_path: Path | None = None
     receipt_processed_path: Path | None = None
     ocr_raw_text: str | None = None
@@ -157,6 +163,9 @@ class Expense:
             expense_date=_parse_date(_row_get(row, "expense_date")) or date.today(),
             category=str(_row_get(row, "category", "")),
             amount=float(_row_get(row, "amount", 0)),
+            receipt_type=_row_get(row, "receipt_type") or None,
+            article=_row_get(row, "article") or None,
+            target_direction=_row_get(row, "target_direction") or None,
             receipt_original_path=_parse_path(_row_get(row, "receipt_original_path")),
             receipt_processed_path=_parse_path(_row_get(row, "receipt_processed_path")),
             ocr_raw_text=_row_get(row, "ocr_raw_text"),
@@ -277,6 +286,9 @@ class ExpenseDraft:
     expense_date: date
     category: str
     amount: float
+    receipt_type: str | None = None
+    article: str | None = None
+    target_direction: str | None = None
     receipt_original_path: Path | None = None
     receipt_processed_path: Path | None = None
     ocr_raw_text: str | None = None

@@ -6,6 +6,7 @@ import logging
 import math
 import re
 from contextlib import asynccontextmanager
+from datetime import date
 from typing import AsyncIterator
 
 from aiogram import F, Router
@@ -13,7 +14,7 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 
-from bot.keyboards import cancel_keyboard, start_keyboard
+from bot.keyboards import cancel_keyboard, main_menu_keyboard, start_keyboard
 from bot.states import LoginState, RegisterState
 from config import get_settings
 from database.db import connect
@@ -23,6 +24,7 @@ from database.queries import (
     LOGIN_PIN_INVALID,
     LOGIN_PIN_TELEGRAM_CONFLICT,
     attach_telegram_id_by_pin,
+    create_report,
     create_user,
     get_user_by_telegram_id,
 )
@@ -77,6 +79,12 @@ def _normalize_pin(raw_value: str) -> str | None:
     if re.fullmatch(r"\d{6}", candidate):
         return candidate
     return None
+
+
+def _is_cancel_text(raw_value: str | None) -> bool:
+    """Checks whether a text message asks to cancel the current flow."""
+
+    return (raw_value or "").strip().casefold() == "отмена"
 
 
 def _telegram_id_missing_text() -> str:
@@ -143,8 +151,8 @@ async def handle_start(message: Message) -> None:
 
     await message.answer(
         f"С возвращением, {user.full_name}.\n"
-        "Профиль уже привязан к этому Telegram-аккаунту.",
-        reply_markup=start_keyboard(),
+        "Можно отправлять фото чеков или выгрузить отчет.",
+        reply_markup=main_menu_keyboard(),
     )
 
 
@@ -192,7 +200,12 @@ async def handle_register(message: Message, state: FSMContext) -> None:
 
 @router.message(RegisterState.waiting_full_name)
 async def capture_registration_name(message: Message, state: FSMContext) -> None:
-    """Сохраняет имя пользователя и запрашивает месячный бюджет."""
+    """Creates a profile after receiving the report display name."""
+
+    if _is_cancel_text(message.text):
+        await state.clear()
+        await message.answer("Действие отменено.", reply_markup=start_keyboard())
+        return
 
     if not message.text:
         await message.answer("Нужно отправить текстом имя и фамилию.")
@@ -203,17 +216,46 @@ async def capture_registration_name(message: Message, state: FSMContext) -> None
         await message.answer("Имя слишком короткое. Попробуй ещё раз.")
         return
 
-    await state.update_data(full_name=full_name)
-    await state.set_state(RegisterState.waiting_budget)
+    if message.from_user is None:
+        await state.clear()
+        await message.answer(_telegram_id_missing_text())
+        return
+
+    period_start = date.today().replace(day=1)
+    async with open_database() as connection:
+        user_id, pin = await create_user(
+            connection=connection,
+            telegram_id=str(message.from_user.id),
+            full_name=full_name,
+            monthly_budget=0,
+        )
+        await create_report(
+            connection,
+            user_id,
+            period_start,
+            0,
+            title=period_start.strftime("%Y-%m"),
+        )
+
+    await state.clear()
     await message.answer(
-        "Теперь пришли месячный бюджет одной суммой в тенге.",
-        reply_markup=cancel_keyboard(),
+        "Готово. Профиль создан, текущий отчет открыт.\n"
+        f"Ваш PIN: {pin}\n"
+        "Сохраните его: он нужен для входа с другого устройства.\n\n"
+        "Теперь можно просто отправить фото чека. Бюджет можно указать позже командой /budget 200000.",
+        reply_markup=main_menu_keyboard(),
     )
+    logger.info("Пользователь %s зарегистрирован как user_id=%s", message.from_user.id, user_id)
 
 
 @router.message(RegisterState.waiting_budget)
 async def capture_registration_budget(message: Message, state: FSMContext) -> None:
     """Создаёт профиль после ввода бюджета и выдаёт PIN."""
+
+    if _is_cancel_text(message.text):
+        await state.clear()
+        await message.answer("Действие отменено.", reply_markup=start_keyboard())
+        return
 
     if not message.text:
         await message.answer("Бюджет нужно отправить текстом, например: 150000")
@@ -339,7 +381,7 @@ async def _process_login_pin(message: Message, state: FSMContext, pin: str) -> N
         await message.answer(
             f"Вход подтверждён, {user.full_name}. "
             "Этот Telegram-аккаунт теперь привязан к профилю.",
-            reply_markup=start_keyboard(),
+            reply_markup=main_menu_keyboard(),
         )
         return
 
@@ -347,11 +389,11 @@ async def _process_login_pin(message: Message, state: FSMContext, pin: str) -> N
         await message.answer(
             f"Вход подтверждён, {user.full_name}. "
             "Профиль уже привязан к этому Telegram-аккаунту.",
-            reply_markup=start_keyboard(),
+            reply_markup=main_menu_keyboard(),
         )
         return
 
     await message.answer(
         f"Вход подтверждён, {user.full_name}.",
-        reply_markup=start_keyboard(),
+        reply_markup=main_menu_keyboard(),
     )

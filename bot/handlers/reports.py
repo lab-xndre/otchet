@@ -15,6 +15,7 @@ from bot.keyboards import category_keyboard, report_exists_keyboard
 from bot.states import ReportState
 from config import get_settings
 from core.date_parser import parse_command_period_start, parse_date_text
+from core.report_fields import default_article, default_target_direction
 from database.db import connect
 from database.models import ExpenseDraft
 from database.queries import (
@@ -308,11 +309,15 @@ async def cmd_history(message: Message) -> None:
 
 
 @router.message(Command("export"))
+@router.message(F.text == "Выдать отчет")
 async def cmd_export(message: Message) -> None:
     """Генерирует Word, Excel или оба файла и отправляет их пользователю."""
 
-    parts = (message.text or "").split(maxsplit=1)
-    export_type = parts[1].strip().lower() if len(parts) == 2 else "both"
+    if (message.text or "").strip() == "Выдать отчет":
+        export_type = "both"
+    else:
+        parts = (message.text or "").split(maxsplit=1)
+        export_type = parts[1].strip().lower() if len(parts) == 2 else "both"
     if export_type not in {"word", "excel", "both"}:
         await message.answer("Используйте: /export word, /export excel или /export both")
         return
@@ -389,6 +394,9 @@ async def _save_manual_expense(message: Message, state: FSMContext, category: st
         expense_date=date.fromisoformat(data["manual_date"]),
         category=category,
         amount=float(data["manual_amount"]),
+        receipt_type="физический",
+        article=default_article(category),
+        target_direction=default_target_direction(category),
         manually_edited=True,
         notes="manual",
     )

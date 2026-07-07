@@ -72,6 +72,8 @@ def _image_stream_for_docx(image_path: Path) -> io.BytesIO:
 def _format_amount(amount: float) -> str:
     """Возвращает сумму в читабельном виде."""
 
+    if float(amount).is_integer():
+        return f"{amount:,.0f}".replace(",", " ")
     return f"{amount:,.2f}".replace(",", " ").replace(".", ",")
 
 
@@ -110,23 +112,10 @@ def build_word_report(
     section.left_margin = Cm(1.5)
     section.right_margin = Cm(1.5)
 
-    title = document.add_paragraph()
-    title.alignment = 1
-    run = title.add_run(f"ОТЧЁТ О РАСХОДАХ — {user_full_name} — {_format_period(report)}")
-    run.bold = True
-    run.font.name = WORD_STYLES.font_name
-    run.font.size = Pt(WORD_STYLES.title_size_pt)
-
-    info = document.add_paragraph()
-    info.add_run(f"Период: {_format_date(report.period_start)}").bold = True
-    info.add_run(f"   Бюджет: {_format_amount(report.budget)}   ")
-    info.add_run(f"Итог: {_format_amount(report.total_expenses)}   ")
-    info.add_run(f"Остаток: {_format_amount(report.balance)}")
-
     table = document.add_table(rows=1, cols=4)
     table.style = "Table Grid"
     header_cells = table.rows[0].cells
-    headers = ("Дата", "Основание расхода", "Расход", "Чек")
+    headers = ("Дата", "Основание расхода", "Расход (тенге)", "Чек")
     for cell, text in zip(header_cells, headers, strict=True):
         cell.text = text
         _set_cell_shading(cell, "D9D9D9")
@@ -162,8 +151,16 @@ def build_word_report(
         if idx == 1:
             cell.paragraphs[0].alignment = 2
 
-    balance = document.add_paragraph()
-    balance.add_run(f"Остаток: {_format_amount(report.balance)} тг").bold = True
+    balance_row = table.add_row().cells
+    balance_row[0].text = ""
+    balance_row[1].text = "ОСТАТОК:"
+    balance_row[2].text = _format_amount(report.balance)
+    balance_row[3].text = ""
+    for idx, cell in enumerate(balance_row):
+        _set_cell_shading(cell, "FFF2CC")
+        _set_cell_text_style(cell, bold=True, size_pt=WORD_STYLES.table_font_size_pt)
+        if idx == 1:
+            cell.paragraphs[0].alignment = 2
 
     document.save(output)
     logger.info("Word-отчёт сохранён: %s", output)
