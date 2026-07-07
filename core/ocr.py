@@ -14,12 +14,6 @@ from .date_parser import parse_date_text
 
 logger = logging.getLogger(__name__)
 
-try:  # pragma: no cover - зависит от окружения
-    from paddleocr import PaddleOCR
-except Exception:  # pragma: no cover - fallback при отсутствии модели
-    PaddleOCR = None
-
-
 @dataclass(frozen=True)
 class OCRLine:
     """Одна строка OCR с уверенностью и координатами."""
@@ -150,20 +144,28 @@ def extract_receipt_fields(
     }
 
 
+def _load_paddle_ocr() -> Any:
+    try:
+        from paddleocr import PaddleOCR
+    except Exception as exc:  # pragma: no cover - depends on optional native deps
+        logger.warning("PaddleOCR is unavailable: %s", exc)
+        raise RuntimeError("PaddleOCR is unavailable. Receipt amount can be entered manually.") from exc
+    return PaddleOCR
+
+
 class ReceiptOCR:
     """Ленивая обёртка над PaddleOCR."""
 
     def __init__(self, lang: str = "ru", use_gpu: bool = False) -> None:
         self._lang = lang
         self._use_gpu = use_gpu
-        self._engine: PaddleOCR | None = None
+        self._engine: Any | None = None
 
-    def _get_engine(self) -> PaddleOCR:
+    def _get_engine(self) -> Any:
         """Создаёт движок OCR при первом обращении."""
 
-        if PaddleOCR is None:
-            raise RuntimeError("PaddleOCR не установлен. Проверьте requirements.txt.")
         if self._engine is None:
+            PaddleOCR = _load_paddle_ocr()
             self._engine = PaddleOCR(lang=self._lang, use_angle_cls=True, use_gpu=self._use_gpu, show_log=False)
         return self._engine
 
