@@ -134,9 +134,9 @@ def test_core_flow_creates_database_expense_and_exports(tmp_path) -> None:
     assert report_sheet["B2"].value == "физический"
     assert report_sheet["C2"].value == 12345.67
     assert report_sheet["D2"].value == "Food"
-    assert report_sheet["E2"].value == "Food"
-    assert report_sheet["F2"].value == "Расходы кампуса"
-    assert report_sheet["C3"].value == "ИТОГ:"
-    assert report_sheet["D3"].value == "=SUM(C2:C2)"
+    assert report_sheet["E2"].value is None
+    assert report_sheet["F2"].value is None
+    assert report_sheet["B3"].value == "ИТОГ:"
+    assert report_sheet["C3"].value == "=SUM(C2:C2)"
     assert report_sheet["E3"].value == "ОСТАТОК:"
-    assert report_sheet["F3"].value == "=50000.0-D3"
+    assert report_sheet["F3"].value == "=50000.0-C3"

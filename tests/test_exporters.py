@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from datetime import date
+from zipfile import ZipFile
 
 from docx import Document
 from openpyxl import load_workbook
+from PIL import Image
 
 from database.models import Expense, Report
 from exporters.excel_exporter import build_excel_report
@@ -39,6 +41,8 @@ def _sample_expenses() -> list[Expense]:
             expense_date=date(2026, 1, 22),
             category="Питание",
             amount=5420,
+            article="Расходы кампуса",
+            target_direction="Расходы кампуса",
         ),
         Expense(
             id=2,
@@ -47,6 +51,8 @@ def _sample_expenses() -> list[Expense]:
             expense_date=date(2026, 1, 23),
             category="Аренда кв",
             amount=18000,
+            article="Расходы кампуса",
+            target_direction="Расходы кампуса",
         ),
     ]
 
@@ -75,10 +81,10 @@ def test_build_excel_report_handles_empty_expense_list(tmp_path) -> None:
     assert workbook.sheetnames == ["Отчет"]
     assert report_sheet["A1"].value == "Дата"
     assert report_sheet["C1"].value == "Сумма расхода (тенге)"
-    assert report_sheet["C2"].value == "ИТОГ:"
-    assert report_sheet["D2"].value == 0
+    assert report_sheet["B2"].value == "ИТОГ:"
+    assert report_sheet["C2"].value == 0
     assert report_sheet["E2"].value == "ОСТАТОК:"
-    assert report_sheet["F2"].value == "=100000.0-D2"
+    assert report_sheet["F2"].value == "=100000.0-C2"
 
 
 def test_build_word_report_writes_period_budget_and_total_rows(tmp_path) -> None:
@@ -115,9 +121,34 @@ def test_build_excel_report_creates_expected_sheets(tmp_path) -> None:
     assert sheet["B2"].value == "физический"
     assert sheet["C2"].value == 5420
     assert sheet["D2"].value == "Питание"
-    assert sheet["E2"].value == "Питание организаторов"
+    assert sheet["E2"].value == "Расходы кампуса"
     assert sheet["F2"].value == "Расходы кампуса"
-    assert sheet["C4"].value == "ИТОГ:"
-    assert sheet["D4"].value == "=SUM(C2:C3)"
+    assert sheet["B4"].value == "ИТОГ:"
+    assert sheet["C4"].value == "=SUM(C2:C3)"
     assert sheet["E4"].value == "ОСТАТОК:"
-    assert sheet["F4"].value == "=100000.0-D4"
+    assert sheet["F4"].value == "=100000.0-C4"
+
+
+def test_build_word_report_uses_processed_receipt_not_original_photo(tmp_path) -> None:
+    """Only the processed receipt image is embedded in the Word document."""
+
+    original = tmp_path / "original.png"
+    processed = tmp_path / "processed.png"
+    Image.new("RGB", (20, 40), "red").save(original)
+    Image.new("RGB", (20, 40), "blue").save(processed)
+    expenses = _sample_expenses()
+    expenses[0].receipt_original_path = original
+    expenses[0].receipt_processed_path = processed
+
+    output = build_word_report(tmp_path / "report.docx", _sample_report(), "User One", expenses)
+
+    document = Document(output)
+    assert len(document.inline_shapes) == 1
+    with ZipFile(output) as archive:
+        media_files = [name for name in archive.namelist() if name.startswith("word/media/")]
+        assert len(media_files) == 1
+        with archive.open(media_files[0]) as image_file:
+            embedded = Image.open(image_file).convert("RGB")
+            red, green, blue = embedded.getpixel((0, 0))
+    assert blue > red
+    assert blue > green

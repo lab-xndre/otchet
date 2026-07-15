@@ -35,6 +35,27 @@ class FakeMessage:
         return self.answers[-1][0]
 
 
+class FakeState:
+    """Minimal FSM storage used by the export budget flow tests."""
+
+    def __init__(self) -> None:
+        self.data: dict[str, object] = {}
+        self.current_state = None
+
+    async def clear(self) -> None:
+        self.data.clear()
+        self.current_state = None
+
+    async def update_data(self, **kwargs) -> None:
+        self.data.update(kwargs)
+
+    async def set_state(self, state) -> None:
+        self.current_state = state
+
+    async def get_data(self) -> dict[str, object]:
+        return dict(self.data)
+
+
 def _run(coro):
     return asyncio.run(coro)
 
@@ -234,12 +255,16 @@ def test_export_both_builds_and_sends_word_and_excel_files(tmp_path) -> None:
         generated_files.append(("excel", output_path, user_full_name, len(expenses)))
         return output_path
 
+    state = FakeState()
     with _patch_settings(database_path, exports_dir):
-        message = FakeMessage("/export both")
+        request = FakeMessage("/export both")
+        _run(reports.cmd_export(request, state))
+        assert "Введите общую сумму бюджета" in request.last_answer
+        message = FakeMessage("100000")
         with patch.object(reports, "build_word_report", side_effect=fake_word_report), patch.object(
             reports, "build_excel_report", side_effect=fake_excel_report
         ), patch.object(reports, "FSInputFile", side_effect=lambda path: Path(path)):
-            _run(reports.cmd_export(message))
+            _run(reports.export_budget(message, state))
 
     word_path = exports_dir / "1" / "2026-06" / "report.docx"
     excel_path = exports_dir / "1" / "2026-06" / "report.xlsx"
@@ -258,6 +283,58 @@ def test_export_rejects_unknown_format(tmp_path) -> None:
 
     with _patch_settings(database_path, tmp_path / "exports"):
         message = FakeMessage("/export pdf")
-        _run(reports.cmd_export(message))
+        _run(reports.cmd_export(message, FakeState()))
 
     assert message.last_answer == "Используйте: /export word, /export excel или /export both"
+
+
+def test_report_button_saves_budget_recalculates_balance_and_exports_both_files(tmp_path) -> None:
+    database_path = tmp_path / "autoreports.db"
+    exports_dir = tmp_path / "exports"
+    _run(_seed_database(database_path))
+    state = FakeState()
+    generated_files: list[tuple[str, float, float]] = []
+
+    def fake_word_report(output_path, report, user_full_name, expenses):
+        output_path = Path(output_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text("word", encoding="utf-8")
+        generated_files.append(("word", report.budget, report.balance))
+        return output_path
+
+    def fake_excel_report(output_path, report, user_full_name, expenses):
+        output_path = Path(output_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text("excel", encoding="utf-8")
+        generated_files.append(("excel", report.budget, report.balance))
+        return output_path
+
+    with _patch_settings(database_path, exports_dir):
+        request = FakeMessage("Выдать отчет")
+        _run(reports.cmd_export(request, state))
+        assert request.documents == []
+        assert "Введите общую сумму бюджета" in request.last_answer
+
+        budget = FakeMessage("90000")
+        with patch.object(reports, "build_word_report", side_effect=fake_word_report), patch.object(
+            reports, "build_excel_report", side_effect=fake_excel_report
+        ), patch.object(reports, "FSInputFile", side_effect=lambda path: Path(path)):
+            _run(reports.export_budget(budget, state))
+
+    async def _fetch_report_values() -> tuple[float, float, float, float]:
+        async with aiosqlite.connect(database_path) as connection:
+            cursor = await connection.execute(
+                """
+                SELECT r.budget, r.total_expenses, r.balance, u.monthly_budget
+                FROM reports r
+                JOIN users u ON u.id = r.user_id
+                WHERE r.id = 1
+                """
+            )
+            row = await cursor.fetchone()
+            return tuple(row)
+
+    assert _run(_fetch_report_values()) == (90000, 66000, 24000, 100000)
+    assert generated_files == [("word", 90000, 24000), ("excel", 90000, 24000)]
+    assert len(budget.documents) == 2
+    assert state.data == {}

@@ -10,7 +10,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 
 from database.models import Expense, Report
-from core.report_fields import default_article, default_target_direction
+from core.report_fields import default_target_direction
 
 from .templates.report_style import EXCEL_STYLES
 
@@ -104,9 +104,16 @@ def build_excel_report(
         report_sheet.cell(index, 2, _receipt_type(expense))
         amount_cell = report_sheet.cell(index, 3, float(expense.amount))
         amount_cell.number_format = EXCEL_STYLES.currency_format
+        # The receipt basis and the reporting article are independent fields.
+        # Older records without an article stay blank instead of being guessed.
+        article = expense.article or ""
         report_sheet.cell(index, 4, expense.category)
-        report_sheet.cell(index, 5, expense.article or default_article(expense.category))
-        report_sheet.cell(index, 6, expense.target_direction or default_target_direction(expense.category))
+        report_sheet.cell(index, 5, article)
+        report_sheet.cell(
+            index,
+            6,
+            expense.target_direction or default_target_direction(article) or "",
+        )
 
         for column in range(1, 7):
             cell = report_sheet.cell(index, column)
@@ -114,25 +121,25 @@ def build_excel_report(
             cell.alignment = Alignment(vertical="center", wrap_text=True)
 
     total_row = start_row + len(expenses)
-    report_sheet.cell(total_row, 3, "ИТОГ:")
+    report_sheet.cell(total_row, 2, "ИТОГ:")
     if expenses:
-        report_sheet.cell(total_row, 4, f"=SUM(C{start_row}:C{total_row - 1})")
+        report_sheet.cell(total_row, 3, f"=SUM(C{start_row}:C{total_row - 1})")
     else:
-        report_sheet.cell(total_row, 4, 0)
+        report_sheet.cell(total_row, 3, 0)
     report_sheet.cell(total_row, 5, "ОСТАТОК:")
-    report_sheet.cell(total_row, 6, f"={float(report.budget)}-D{total_row}")
+    report_sheet.cell(total_row, 6, f"={float(report.budget)}-C{total_row}")
     for column in range(1, 7):
         cell = report_sheet.cell(total_row, column)
         cell.fill = total_fill
         cell.font = bold_font
         cell.border = border
-    report_sheet.cell(total_row, 4).number_format = EXCEL_STYLES.currency_format
+    report_sheet.cell(total_row, 3).number_format = EXCEL_STYLES.currency_format
     report_sheet.cell(total_row, 6).number_format = EXCEL_STYLES.currency_format
     report_sheet.cell(total_row, 5).fill = warning_fill
     report_sheet.cell(total_row, 6).fill = warning_fill
 
     report_sheet.freeze_panes = "A2"
-    report_sheet.auto_filter.ref = f"A{header_row}:F{total_row}"
+    report_sheet.auto_filter.ref = f"A{header_row}:F{max(header_row, total_row - 1)}"
     report_sheet.column_dimensions["A"].width = 14
     report_sheet.column_dimensions["B"].width = 16
     report_sheet.column_dimensions["C"].width = 22

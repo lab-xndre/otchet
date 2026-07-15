@@ -572,6 +572,28 @@ async def recalculate_report(connection: aiosqlite.Connection, report_id: int) -
     )
 
 
+async def update_report_budget(
+    connection: aiosqlite.Connection,
+    report_id: int,
+    user_id: int,
+    budget: float,
+) -> None:
+    """Updates one report budget without changing the user's future-month default."""
+
+    try:
+        await _ensure_report_belongs_to_user(connection, report_id, user_id)
+        await connection.execute(
+            "UPDATE reports SET budget = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (float(budget), report_id),
+        )
+        await recalculate_report(connection, report_id)
+        await log_action(connection, user_id, "update_report_budget", str(budget))
+        await connection.commit()
+    except Exception:
+        await connection.rollback()
+        raise
+
+
 async def _ensure_report_belongs_to_user(
     connection: aiosqlite.Connection,
     report_id: int,

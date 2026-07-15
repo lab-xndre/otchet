@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
 
-from core.report_fields import RECEIPT_TYPES
+from core.report_fields import ARTICLE_OPTIONS, RECEIPT_TYPES, TARGET_DIRECTIONS
 
 
 DEFAULT_CATEGORIES = (
@@ -70,7 +70,11 @@ def receipt_confirmation_keyboard() -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(text="💰 Изменить сумму", callback_data="receipt:edit_amount"),
-                InlineKeyboardButton(text="📂 Категория", callback_data="receipt:edit_category"),
+                InlineKeyboardButton(text="📂 Основание", callback_data="receipt:edit_basis"),
+            ],
+            [
+                InlineKeyboardButton(text="🗂 Статья", callback_data="receipt:edit_article"),
+                InlineKeyboardButton(text="🎯 Направление", callback_data="receipt:edit_target_direction"),
             ],
             [InlineKeyboardButton(text="❌ Отмена", callback_data="receipt:cancel")],
         ]
@@ -106,6 +110,35 @@ def receipt_type_keyboard(prefix: str = "receipt_type") -> InlineKeyboardMarkup:
                 )
                 for receipt_type in RECEIPT_TYPES
             ]
+        ]
+    )
+
+
+def article_keyboard(prefix: str = "receipt_article") -> InlineKeyboardMarkup:
+    """Returns buttons for the report article selected by the user."""
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text=article, callback_data=f"{prefix}:{article}")
+            ]
+            for article in ARTICLE_OPTIONS
+        ]
+    )
+
+
+def target_direction_keyboard(
+    prefix: str = "receipt_target_direction",
+    options: tuple[str, ...] = TARGET_DIRECTIONS,
+) -> InlineKeyboardMarkup:
+    """Returns buttons for a target direction when the selected article needs one."""
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text=direction, callback_data=f"{prefix}:{direction}")
+            ]
+            for direction in options
         ]
     )
 

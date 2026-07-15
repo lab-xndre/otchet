@@ -45,6 +45,8 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -u main.py
 ```
 
+OCR использует Tesseract 5 через `pytesseract`. Помимо Python-зависимостей в системе должны быть установлены сам Tesseract и языковые данные `rus`, `kaz` и `eng`.
+
 ## Переменные окружения
 
 Базовый набор переменных находится в `.env.example`.
@@ -90,7 +92,7 @@ LOG_LEVEL=INFO
 
 Проект запускается как worker-процесс без веб-сервера.
 
-`railway.json` задает Railpack-сборку, установку OCR-зависимостей и production-команду:
+`railway.json` устанавливает Python-зависимости, а `railpack.json` добавляет Tesseract и русско-казахские языковые данные в runtime-образ:
 
 ```json
 {
@@ -104,7 +106,20 @@ LOG_LEVEL=INFO
 }
 ```
 
-Такой режим ставит `requirements.txt`, PaddleOCR и PaddlePaddle, потому что `requirements-ocr.txt` включает базовые зависимости через `-r requirements.txt`. Если бесплатный хостинг не вытянет тяжелую OCR-сборку, можно временно заменить build command на `pip install -r requirements.txt`: бот продолжит работать, но будет просить вводить сумму вручную, когда OCR недоступен.
+```json
+{
+  "$schema": "https://schema.railpack.com",
+  "deploy": {
+    "aptPackages": [
+      "tesseract-ocr",
+      "tesseract-ocr-rus",
+      "tesseract-ocr-kaz"
+    ]
+  }
+}
+```
+
+Такой режим ставит базовые зависимости и `pytesseract`, а Tesseract 5 работает на CPU без PaddlePaddle и `libpaddle.so`. Распознавание использует языки `rus+kaz+eng`; если системный бинарник недоступен, бот сохраняет ручной ввод суммы как запасной путь.
 
 Настройка Railway:
 
@@ -136,6 +151,8 @@ LOG_LEVEL=INFO
 - Runtime: Python 3
 - Build command: `pip install -r requirements-ocr.txt`
 - Start command: `python -u main.py`
+
+Для Render дополнительно установите системные пакеты Tesseract 5 и языковые данные `rus` и `kaz` в используемом образе.
 
 Для облегченного режима без автоматического OCR build command можно заменить на:
 

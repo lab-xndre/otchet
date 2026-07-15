@@ -128,7 +128,7 @@ def build_word_report(
         row[2].text = _format_amount(expense.amount)
         row[3].text = ""
 
-        receipt_path = expense.receipt_processed_path or expense.receipt_original_path
+        receipt_path = expense.receipt_processed_path
         if receipt_path and Path(receipt_path).exists():
             paragraph = row[3].paragraphs[0]
             paragraph.alignment = 1

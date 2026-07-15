@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 from datetime import date
 from pathlib import Path
@@ -11,14 +12,25 @@ from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from bot.keyboards import category_keyboard, main_menu_keyboard, receipt_confirmation_keyboard, receipt_type_keyboard
+from bot.keyboards import (
+    article_keyboard,
+    main_menu_keyboard,
+    receipt_confirmation_keyboard,
+    receipt_type_keyboard,
+    target_direction_keyboard,
+)
 from bot.states import ReceiptState
 from config import get_settings
-from core.classifier import guess_category
 from core.date_parser import parse_date_text
 from core.image_processor import process_receipt_image
 from core.ocr import read_and_extract
-from core.report_fields import RECEIPT_TYPES, default_article, default_target_direction
+from core.report_fields import (
+    ARTICLE_OPTIONS,
+    RECEIPT_TYPES,
+    TARGET_DIRECTIONS,
+    article_requires_target_direction,
+    default_target_direction,
+)
 from database.db import connect
 from database.models import ExpenseDraft
 from database.queries import (
@@ -34,6 +46,7 @@ from database.queries import (
 router = Router()
 
 MAX_RECEIPT_PHOTO_BYTES = 10 * 1024 * 1024
+MINIMUM_OCR_AMOUNT_CONFIDENCE = 0.82
 
 
 @router.message(StateFilter(None), F.text == "Отправить чек")
@@ -111,72 +124,71 @@ async def handle_receipt_photo(message: Message, state: FSMContext) -> None:
                 await message.answer("Не смог создать текущий отчет. Попробуй /new_report")
                 return
 
-        period_key = str(report.title or date.today().strftime("%Y-%m"))
-        original_dir = app_settings.receipts_dir / str(user.id) / period_key / "original"
-        processed_dir = app_settings.receipts_dir / str(user.id) / period_key / "processed"
-        original_dir.mkdir(parents=True, exist_ok=True)
-        processed_dir.mkdir(parents=True, exist_ok=True)
+    period_key = str(report.title or date.today().strftime("%Y-%m"))
+    original_dir = app_settings.receipts_dir / str(user.id) / period_key / "original"
+    processed_dir = app_settings.receipts_dir / str(user.id) / period_key / "processed"
+    original_dir.mkdir(parents=True, exist_ok=True)
+    processed_dir.mkdir(parents=True, exist_ok=True)
 
-        photo = message.photo[-1]
-        if photo.file_size and photo.file_size > MAX_RECEIPT_PHOTO_BYTES:
-            await message.answer("Фото слишком большое. Сожми его или сделай новое до 10 MB.")
-            return
+    photo = message.photo[-1]
+    if photo.file_size and photo.file_size > MAX_RECEIPT_PHOTO_BYTES:
+        await message.answer("Фото слишком большое. Сожми его или сделай новое до 10 MB.")
+        return
 
-        original_path = original_dir / f"{photo.file_unique_id}.jpg"
-        processed_path = processed_dir / f"{photo.file_unique_id}.jpg"
-        await message.bot.download(photo, destination=original_path)
-        process_receipt_image(original_path, processed_path)
+    original_path = original_dir / f"{photo.file_unique_id}.jpg"
+    processed_path = processed_dir / f"{photo.file_unique_id}.jpg"
+    await message.bot.download(photo, destination=original_path)
+    await asyncio.to_thread(process_receipt_image, original_path, processed_path)
 
-        amount_options: list[float] = []
-        ocr_failed = False
-        try:
-            receipt_data = read_and_extract(processed_path)
-            amount_options = _unique_amount_options(receipt_data.amount_options, receipt_data.amount)
-            if receipt_data.amount <= 0 and not amount_options:
-                ocr_failed = True
-            category, category_score = await guess_category(
-                connection,
-                user.id,
-                receipt_data.merchant,
-                receipt_data.raw_text,
-            )
-        except Exception:
-            receipt_data = _manual_receipt_data()
-            category, category_score = "Прочее", 0.0
+    amount_options: list[float] = []
+    ocr_failed = False
+    amount_confidence: float | None = None
+    total_confident = False
+    try:
+        receipt_data = await asyncio.to_thread(read_and_extract, processed_path)
+        amount_options = _unique_amount_options(receipt_data.amount_options, receipt_data.amount)
+        amount_confidence = receipt_data.confidence
+        total_confident = bool(receipt_data.total_confident)
+        if receipt_data.amount <= 0 and not amount_options:
             ocr_failed = True
+    except Exception:
+        receipt_data = _manual_receipt_data()
+        ocr_failed = True
 
-        recognized_amount = receipt_data.amount if receipt_data.amount > 0 else (amount_options[0] if amount_options else 0.0)
-        await state.update_data(
-            draft={
-                "user_id": user.id,
-                "report_id": report.id,
-                "expense_date": receipt_data.receipt_date.isoformat(),
-                "amount": recognized_amount,
-                "category": category,
-                "receipt_type": None,
-                "article": default_article(category),
-                "target_direction": default_target_direction(category),
-                "receipt_original_path": str(original_path),
-                "receipt_processed_path": str(processed_path),
-                "ocr_raw_text": receipt_data.raw_text,
-                "ocr_confidence": receipt_data.confidence,
-                "telegram_file_id": photo.file_id,
-                "manually_edited": False,
-                "category_score": category_score,
-                "ocr_failed": ocr_failed,
-            }
-        )
-        if amount_options:
-            await state.update_data(amount_options=amount_options)
+    recognized_amount = receipt_data.amount if receipt_data.amount > 0 else (amount_options[0] if amount_options else 0.0)
+    amount_uncertain = _amount_needs_confirmation(amount_options, amount_confidence, total_confident)
+    await state.update_data(
+        draft={
+            "user_id": user.id,
+            "report_id": report.id,
+            "expense_date": receipt_data.receipt_date.isoformat(),
+            "amount": recognized_amount,
+            "category": None,
+            "receipt_type": None,
+            "article": None,
+            "target_direction": None,
+            "receipt_original_path": str(original_path),
+            "receipt_processed_path": str(processed_path),
+            "ocr_raw_text": receipt_data.raw_text,
+            "ocr_confidence": receipt_data.confidence,
+            "telegram_file_id": photo.file_id,
+            "manually_edited": False,
+            "ocr_failed": ocr_failed,
+            "amount_uncertain": amount_uncertain,
+            "total_confident": total_confident,
+        }
+    )
+    if amount_options:
+        await state.update_data(amount_options=amount_options)
 
-    if ocr_failed:
+    if amount_uncertain and len(amount_options) <= 1:
         await state.set_state(ReceiptState.waiting_amount_edit)
         await message.answer(
             "Не смог уверенно прочитать сумму на чеке. Введите сумму вручную, например 5324."
         )
         return
 
-    if len(amount_options) > 1:
+    if amount_uncertain:
         await state.set_state(ReceiptState.waiting_confirm)
         await state.update_data(awaiting_amount_choice=True)
         await message.answer(_amount_choice_text(amount_options), reply_markup=_amount_choice_keyboard(amount_options))
@@ -208,13 +220,14 @@ async def receipt_callback(callback: CallbackQuery, state: FSMContext) -> None:
         await state.set_state(ReceiptState.waiting_amount_edit)
         if callback.message is not None:
             await callback.message.answer("Введите новую сумму.")
-    elif action == "edit_category":
-        await state.set_state(ReceiptState.waiting_category_edit)
+    elif action == "edit_basis":
+        await state.set_state(ReceiptState.waiting_expense_basis)
         if callback.message is not None:
-            await callback.message.answer(
-                "Выберите категорию или напишите свою.",
-                reply_markup=category_keyboard("receipt_category"),
-            )
+            await callback.message.answer("На что потрачено? Укажите основание, например: вода, еда или Wi-Fi.")
+    elif action == "edit_article" and callback.message is not None:
+        await _ask_article(callback.message, state)
+    elif action == "edit_target_direction" and callback.message is not None:
+        await _ask_target_direction(callback.message, state)
     await callback.answer()
 
 
@@ -266,7 +279,7 @@ async def receipt_type_callback(callback: CallbackQuery, state: FSMContext) -> N
     await _update_draft_field(state, "receipt_type", receipt_type)
     if callback.message is not None:
         await callback.message.edit_text(f"Тип чека: {receipt_type}")
-        await _ask_category(callback.message, state)
+        await _ask_expense_basis(callback.message, state)
     await callback.answer()
 
 
@@ -279,7 +292,7 @@ async def receipt_type_text(message: Message, state: FSMContext) -> None:
         await message.answer("Выбери тип чека кнопкой: физический или электронный.", reply_markup=receipt_type_keyboard())
         return
     await _update_draft_field(state, "receipt_type", receipt_type)
-    await _ask_category(message, state)
+    await _ask_expense_basis(message, state)
 
 
 @router.message(ReceiptState.waiting_date_edit)
@@ -292,8 +305,7 @@ async def edit_receipt_date(message: Message, state: FSMContext) -> None:
         return
     await _update_draft_field(state, "expense_date", parsed.isoformat())
     await _update_draft_field(state, "manually_edited", True)
-    await state.set_state(ReceiptState.waiting_confirm)
-    await message.answer(_draft_text(await state.get_data()), reply_markup=receipt_confirmation_keyboard())
+    await _show_confirmation(message, state)
 
 
 @router.message(ReceiptState.waiting_amount_edit)
@@ -309,40 +321,68 @@ async def edit_receipt_amount(message: Message, state: FSMContext) -> None:
     await _update_draft_field(state, "manually_edited", True)
     await state.update_data(awaiting_amount_choice=False)
     if _draft_has_receipt_type(await state.get_data()):
-        await state.set_state(ReceiptState.waiting_confirm)
-        await message.answer(_draft_text(await state.get_data()), reply_markup=receipt_confirmation_keyboard())
+        await _ask_expense_basis(message, state)
         return
     await _ask_receipt_type(message, state)
 
 
-@router.message(ReceiptState.waiting_category_edit)
-async def edit_receipt_category(message: Message, state: FSMContext) -> None:
-    """Обновляет категорию текстом."""
+@router.message(ReceiptState.waiting_expense_basis)
+async def receipt_expense_basis(message: Message, state: FSMContext) -> None:
+    """Stores the user's free-text expense basis before choosing an article."""
 
     category = (message.text or "").strip()
     if not category:
-        await message.answer("Введите название категории.")
+        await message.answer("Укажите, на что потрачено: например вода, еда или Wi-Fi.")
         return
     await _update_draft_field(state, "category", category)
-    await _update_draft_field(state, "article", default_article(category))
-    await _update_draft_field(state, "target_direction", default_target_direction(category))
+    await _update_draft_field(state, "article", None)
+    await _update_draft_field(state, "target_direction", None)
     await _update_draft_field(state, "manually_edited", True)
-    await state.set_state(ReceiptState.waiting_confirm)
-    await message.answer(_draft_text(await state.get_data()), reply_markup=receipt_confirmation_keyboard())
+    await _ask_article(message, state)
 
 
-@router.callback_query(StateFilter(ReceiptState.waiting_category_edit), F.data.startswith("receipt_category:"))
-async def category_callback(callback: CallbackQuery, state: FSMContext) -> None:
-    """Обновляет категорию через inline-кнопку."""
+@router.callback_query(StateFilter(ReceiptState.waiting_article), F.data.startswith("receipt_article:"))
+async def article_callback(callback: CallbackQuery, state: FSMContext) -> None:
+    """Stores the selected report article independently from the basis."""
 
-    category = callback.data.split(":", maxsplit=1)[1]
-    await _update_draft_field(state, "category", category)
-    await _update_draft_field(state, "article", default_article(category))
-    await _update_draft_field(state, "target_direction", default_target_direction(category))
+    article = callback.data.split(":", maxsplit=1)[1]
+    if article not in ARTICLE_OPTIONS:
+        await callback.answer("Не понял статью.", show_alert=True)
+        return
+    await _update_draft_field(state, "article", article)
     await _update_draft_field(state, "manually_edited", True)
-    await state.set_state(ReceiptState.waiting_confirm)
-    await callback.message.answer(_draft_text(await state.get_data()), reply_markup=receipt_confirmation_keyboard())
+    if callback.message is not None:
+        await _continue_after_article(callback.message, state)
     await callback.answer()
+
+
+@router.message(ReceiptState.waiting_article)
+async def receipt_article_text(message: Message) -> None:
+    """Keeps article selection constrained to the reporting form values."""
+
+    await message.answer("Выберите статью кнопкой.", reply_markup=article_keyboard())
+
+
+@router.callback_query(StateFilter(ReceiptState.waiting_target_direction), F.data.startswith("receipt_target_direction:"))
+async def target_direction_callback(callback: CallbackQuery, state: FSMContext) -> None:
+    """Stores the target direction selected for the chosen article."""
+
+    target_direction = callback.data.split(":", maxsplit=1)[1]
+    if target_direction not in TARGET_DIRECTIONS:
+        await callback.answer("Не понял целевое направление.", show_alert=True)
+        return
+    await _update_draft_field(state, "target_direction", target_direction)
+    await _update_draft_field(state, "manually_edited", True)
+    if callback.message is not None:
+        await _show_confirmation(callback.message, state)
+    await callback.answer()
+
+
+@router.message(ReceiptState.waiting_target_direction)
+async def target_direction_text(message: Message) -> None:
+    """Keeps target direction selection constrained to report values."""
+
+    await message.answer("Выберите целевое направление кнопкой.", reply_markup=target_direction_keyboard())
 
 
 @router.message(StateFilter(None), ~F.photo)
@@ -362,18 +402,44 @@ async def _ask_receipt_type(message: Message, state: FSMContext) -> None:
     await message.answer("Какой это тип чека?", reply_markup=receipt_type_keyboard())
 
 
-async def _ask_category(message: Message, state: FSMContext) -> None:
-    """Asks for the expense basis used in reports."""
+async def _ask_expense_basis(message: Message, state: FSMContext) -> None:
+    """Asks for the user-provided free-text expense basis."""
 
-    await state.set_state(ReceiptState.waiting_category_edit)
-    data = await state.get_data()
-    draft = data.get("draft", {})
-    guessed = draft.get("category")
-    hint = f"\nПредложение OCR: {guessed}" if guessed else ""
-    await message.answer(
-        "Выбери основание расхода для отчета или напиши свое." + hint,
-        reply_markup=category_keyboard("receipt_category"),
-    )
+    await state.set_state(ReceiptState.waiting_expense_basis)
+    await message.answer("На что потрачено? Укажите основание, например: вода, еда или Wi-Fi.")
+
+
+async def _ask_article(message: Message, state: FSMContext) -> None:
+    """Asks for the report article after the free-text basis is known."""
+
+    await state.set_state(ReceiptState.waiting_article)
+    await message.answer("Выберите статью для отчета.", reply_markup=article_keyboard())
+
+
+async def _ask_target_direction(message: Message, state: FSMContext) -> None:
+    """Asks for the target direction only when the user needs to select it."""
+
+    await state.set_state(ReceiptState.waiting_target_direction)
+    await message.answer("Выберите целевое направление.", reply_markup=target_direction_keyboard())
+
+
+async def _continue_after_article(message: Message, state: FSMContext) -> None:
+    """Requests a direction when needed, otherwise completes the receipt draft."""
+
+    draft = (await state.get_data()).get("draft", {})
+    article = str(draft.get("article") or "")
+    if article_requires_target_direction(article):
+        await _ask_target_direction(message, state)
+        return
+    await _update_draft_field(state, "target_direction", default_target_direction(article))
+    await _show_confirmation(message, state)
+
+
+async def _show_confirmation(message: Message, state: FSMContext) -> None:
+    """Shows the complete draft after all required report fields are filled."""
+
+    await state.set_state(ReceiptState.waiting_confirm)
+    await message.answer(_draft_text(await state.get_data()), reply_markup=receipt_confirmation_keyboard())
 
 
 def _draft_has_receipt_type(data: dict) -> bool:
@@ -480,9 +546,9 @@ def _draft_text(data: dict) -> str:
         f"📅 Дата: {expense_date}\n"
         f"💰 Сумма: {amount} тг\n"
         f"🧾 Тип чека: {draft.get('receipt_type') or 'не указан'}\n"
-        f"📂 Основание расхода: {draft['category']}\n"
-        f"Статья: {draft.get('article') or default_article(draft['category'])}\n"
-        f"Целевое направление: {draft.get('target_direction') or default_target_direction(draft['category'])}"
+        f"📂 Основание расхода: {draft.get('category') or 'не указано'}\n"
+        f"Статья: {draft.get('article') or 'не указана'}\n"
+        f"Целевое направление: {draft.get('target_direction') or 'не указано'}"
     )
 
 
@@ -529,6 +595,23 @@ def _unique_amount_options(options: tuple[float, ...], selected_amount: float) -
     return unique
 
 
+def _amount_needs_confirmation(
+    amount_options: list[float],
+    confidence: float | None,
+    total_confident: bool = False,
+) -> bool:
+    """Returns whether OCR needs the user to confirm or enter the receipt amount."""
+
+    if total_confident:
+        return not amount_options or amount_options[0] <= 0
+    return (
+        not amount_options
+        or len(amount_options) > 1
+        or confidence is None
+        or confidence < MINIMUM_OCR_AMOUNT_CONFIDENCE
+    )
+
+
 def _format_amount(amount: float) -> str:
     """Форматирует сумму для сообщений и кнопок."""
 
@@ -549,6 +632,7 @@ def _manual_receipt_data():
         merchant = None
         raw_text = ""
         confidence = None
+        total_confident = False
 
     return ManualReceiptData()
 

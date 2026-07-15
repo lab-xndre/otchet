@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import math
 from datetime import date
 from pathlib import Path
 
 from aiogram import F, Router
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery
 from aiogram.types import FSInputFile, Message
 
@@ -27,11 +30,18 @@ from database.queries import (
     get_user_by_telegram_id,
     list_expenses,
     list_reports,
+    update_report_budget,
 )
 from exporters.excel_exporter import build_excel_report
 from exporters.word_exporter import build_word_report
 
 router = Router()
+
+
+class ExportBudgetState(StatesGroup):
+    """State used while the report export waits for its final budget."""
+
+    waiting_budget = State()
 
 
 @router.message(Command("new_report"))
@@ -310,7 +320,7 @@ async def cmd_history(message: Message) -> None:
 
 @router.message(Command("export"))
 @router.message(F.text == "Выдать отчет")
-async def cmd_export(message: Message) -> None:
+async def cmd_export(message: Message, state: FSMContext) -> None:
     """Генерирует Word, Excel или оба файла и отправляет их пользователю."""
 
     if (message.text or "").strip() == "Выдать отчет":
@@ -331,25 +341,86 @@ async def cmd_export(message: Message) -> None:
         if not report:
             await message.answer("У тебя нет активного отчёта. Начни новый: /new_report")
             return
-        expenses = await list_expenses(connection, report.id, limit=1000)
 
-    export_dir = app_settings.exports_dir / str(user.id) / _report_folder_name(report)
+    await state.clear()
+    await state.update_data(export_report_id=report.id, export_type=export_type)
+    await state.set_state(ExportBudgetState.waiting_budget)
+    await message.answer(
+        "Введите общую сумму бюджета для текущего отчёта. "
+        "После сохранения остаток будет пересчитан, и бот сформирует файл отчёта."
+    )
+
+
+@router.message(ExportBudgetState.waiting_budget)
+async def export_budget(message: Message, state: FSMContext) -> None:
+    """Stores the final report budget before building both export files."""
+
+    if (message.text or "").strip().casefold() in {"отмена", "/cancel"}:
+        await state.clear()
+        await message.answer("Выгрузка отменена.")
+        return
+
+    try:
+        budget = _parse_amount(message.text or "")
+    except ValueError as exc:
+        await message.answer(str(exc))
+        return
+
+    data = await state.get_data()
+    report_id = data.get("export_report_id")
+    export_type = str(data.get("export_type") or "both")
+    if not isinstance(report_id, int):
+        await state.clear()
+        await message.answer("Не удалось восстановить отчёт для выгрузки. Нажмите «Выдать отчет» ещё раз.")
+        return
+
+    user, connection = await _get_user_context(message)
+    if not user:
+        return
+    app_settings = get_settings()
+    async with connection:
+        report = await get_active_report(connection, user.id)
+        if report is None or report.id != report_id:
+            await state.clear()
+            await message.answer("Текущий отчёт изменился. Нажмите «Выдать отчет» ещё раз.")
+            return
+        await update_report_budget(connection, report.id, user.id, budget)
+        report = await get_active_report(connection, user.id)
+        expenses = await list_expenses(connection, report_id, limit=1000)
+
+    await state.clear()
+    await _build_and_send_export(message, app_settings, report, user.full_name, expenses, export_type)
+
+
+async def _build_and_send_export(
+    message: Message,
+    app_settings,
+    report,
+    user_full_name: str,
+    expenses,
+    export_type: str,
+) -> None:
+    """Builds the requested documents and sends them to the user."""
+
+    export_dir = app_settings.exports_dir / str(report.user_id) / _report_folder_name(report)
     files: list[Path] = []
     if export_type in {"word", "both"}:
         files.append(
-            build_word_report(
+            await asyncio.to_thread(
+                build_word_report,
                 export_dir / "report.docx",
                 report,
-                user.full_name,
+                user_full_name,
                 expenses,
             )
         )
     if export_type in {"excel", "both"}:
         files.append(
-            build_excel_report(
+            await asyncio.to_thread(
+                build_excel_report,
                 export_dir / "report.xlsx",
                 report,
-                user.full_name,
+                user_full_name,
                 expenses,
             )
         )
@@ -420,6 +491,6 @@ def _parse_amount(raw_value: str) -> float:
         amount = float(cleaned)
     except ValueError as exc:
         raise ValueError("Сумма должна быть числом, например 5420.") from exc
-    if amount <= 0:
+    if not math.isfinite(amount) or amount <= 0:
         raise ValueError("Сумма должна быть больше нуля.")
     return amount
