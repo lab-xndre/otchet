@@ -80,11 +80,19 @@ def test_build_excel_report_handles_empty_expense_list(tmp_path) -> None:
     report_sheet = workbook[workbook.sheetnames[0]]
     assert workbook.sheetnames == ["Отчет"]
     assert report_sheet["A1"].value == "Дата"
-    assert report_sheet["C1"].value == "Сумма расхода (тенге)"
+    assert [report_sheet.cell(1, column).value for column in range(1, 7)] == [
+        "Дата",
+        "Тип чека",
+        "Основание расхода",
+        "Сумма расхода (тенге)",
+        "Статья",
+        "Целевое направление",
+    ]
     assert report_sheet["B2"].value == "ИТОГ:"
-    assert report_sheet["C2"].value == 0
+    assert report_sheet["D2"].value == 0
     assert report_sheet["E2"].value == "ОСТАТОК:"
-    assert report_sheet["F2"].value == "=100000.0-C2"
+    assert report_sheet["F2"].value == "=100000.0-D2"
+    assert report_sheet["D2"].number_format == "#,##0.00"
 
 
 def test_build_word_report_writes_period_budget_and_total_rows(tmp_path) -> None:
@@ -112,21 +120,25 @@ def test_build_excel_report_creates_expected_sheets(tmp_path) -> None:
     assert [sheet.cell(1, column).value for column in range(1, 7)] == [
         "Дата",
         "Тип чека",
-        "Сумма расхода (тенге)",
         "Основание расхода",
+        "Сумма расхода (тенге)",
         "Статья",
         "Целевое направление",
     ]
     assert sheet["A2"].value == "22.01.2026"
     assert sheet["B2"].value == "физический"
-    assert sheet["C2"].value == 5420
-    assert sheet["D2"].value == "Питание"
+    assert sheet["C2"].value == "Питание"
+    assert sheet["D2"].value == 5420
     assert sheet["E2"].value == "Расходы кампуса"
     assert sheet["F2"].value == "Расходы кампуса"
     assert sheet["B4"].value == "ИТОГ:"
-    assert sheet["C4"].value == "=SUM(C2:C3)"
+    assert sheet["D2"].number_format == "#,##0.00"
+    assert sheet["D4"].value == "=SUM(D2:D3)"
+    assert sheet["D4"].number_format == "#,##0.00"
     assert sheet["E4"].value == "ОСТАТОК:"
-    assert sheet["F4"].value == "=100000.0-C4"
+    assert sheet["F4"].value == "=100000.0-D4"
+    assert sheet["F4"].number_format == "#,##0.00"
+    assert [sheet.column_dimensions[column].width for column in "ABCDEF"] == [14, 16, 24, 22, 28, 24]
 
 
 def test_build_word_report_uses_processed_receipt_not_original_photo(tmp_path) -> None:

@@ -30,7 +30,8 @@ def test_process_receipt_image_warps_detected_quadrilateral(tmp_path):
     result = process_receipt_image(source, target)
 
     assert result.detected_receipt is True
-    assert result.height > result.width
+    assert result.width > result.height
+    assert result.rotated_degrees == 90
 
     processed = Image.open(target).convert("L")
     margin = 12
@@ -68,9 +69,10 @@ def test_process_receipt_image_detects_low_contrast_receipt(tmp_path):
     result = process_receipt_image(source, target)
 
     assert result.detected_receipt is True
-    assert result.height > result.width
-    assert result.width < image.width * 0.9
-    assert result.height > image.height * 0.65
+    assert result.width > result.height
+    assert result.rotated_degrees == 90
+    assert result.height < image.width * 0.9
+    assert result.width > image.height * 0.65
 
 
 def test_side_line_strategy_recovers_receipt_when_horizontal_edges_are_missing():
@@ -107,12 +109,40 @@ def test_warp_background_trim_removes_top_and_side_strips_but_keeps_footer():
     assert trimmed.getpixel((trimmed.width // 2, trimmed.height - 1)) < 100
 
 
-def test_process_receipt_image_uses_safe_fallback_crop(tmp_path):
+def test_process_receipt_image_keeps_full_photo_when_no_boundary_is_found(tmp_path):
     source = tmp_path / "flat_photo.jpg"
     target = tmp_path / "flat_photo_processed.jpg"
-    Image.new("RGB", (400, 600), (125, 125, 125)).save(source)
+    Image.new("RGB", (400, 600), (40, 120, 200)).save(source, quality=100)
 
     result = process_receipt_image(source, target)
 
     assert result.detected_receipt is False
-    assert (result.width, result.height) == (380, 582)
+    assert (result.width, result.height) == (600, 400)
+    assert result.rotated_degrees == 90
+
+    processed = Image.open(target).convert("RGB")
+    red, green, blue = processed.getpixel((processed.width // 2, processed.height // 2))
+    assert blue > green > red
+
+
+def test_process_receipt_image_preserves_color_without_visual_filters(tmp_path):
+    if cv2 is None or np is None:
+        return
+
+    source = tmp_path / "colored_receipt.jpg"
+    target = tmp_path / "colored_receipt_processed.jpg"
+    image = Image.new("RGB", (500, 700), (25, 25, 25))
+    draw = ImageDraw.Draw(image)
+    receipt = [(120, 40), (410, 55), (430, 650), (90, 635)]
+    draw.polygon(receipt, fill=(245, 235, 205))
+    draw.rectangle((180, 180, 330, 270), fill=(190, 75, 45))
+    image.save(source, quality=100)
+
+    result = process_receipt_image(source, target)
+
+    assert result.detected_receipt is True
+    processed = Image.open(target).convert("RGB")
+    assert any(
+        red > green * 1.5 and red > blue * 1.5
+        for red, green, blue in processed.getdata()
+    )

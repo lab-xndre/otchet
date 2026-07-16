@@ -129,14 +129,15 @@ def test_core_flow_creates_database_expense_and_exports(tmp_path) -> None:
     assert workbook.sheetnames == ["Отчет"]
     assert report_sheet["A1"].value == "Дата"
     assert report_sheet["B1"].value == "Тип чека"
-    assert report_sheet["C1"].value == "Сумма расхода (тенге)"
+    assert report_sheet["C1"].value == "Основание расхода"
+    assert report_sheet["D1"].value == "Сумма расхода (тенге)"
     assert report_sheet["A2"].value == "07.07.2026"
     assert report_sheet["B2"].value == "физический"
-    assert report_sheet["C2"].value == 12345.67
-    assert report_sheet["D2"].value == "Food"
+    assert report_sheet["C2"].value == "Food"
+    assert report_sheet["D2"].value == 12345.67
     assert report_sheet["E2"].value is None
     assert report_sheet["F2"].value is None
     assert report_sheet["B3"].value == "ИТОГ:"
-    assert report_sheet["C3"].value == "=SUM(C2:C2)"
+    assert report_sheet["D3"].value == "=SUM(D2:D2)"
     assert report_sheet["E3"].value == "ОСТАТОК:"
-    assert report_sheet["F3"].value == "=50000.0-C3"
+    assert report_sheet["F3"].value == "=50000.0-D3"

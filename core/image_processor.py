@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+from PIL import Image, ImageOps
 
 logger = logging.getLogger(__name__)
 
@@ -391,15 +391,9 @@ def _trim_warped_background(image: Image.Image) -> Image.Image:
 
 
 def _fallback_crop(image: Image.Image) -> Image.Image:
-    """Trim a small, safe frame when no paper boundary is trustworthy."""
+    """Keep the full photo when no paper boundary is trustworthy."""
 
-    if image.width < 80 or image.height < 80:
-        return image
-    horizontal = max(1, round(image.width * 0.025))
-    vertical = max(1, round(image.height * 0.015))
-    return image.crop(
-        (horizontal, vertical, image.width - horizontal, image.height - vertical)
-    )
+    return image
 
 
 def _warp_and_crop(image: Image.Image, detection: _ReceiptDetection | None) -> Image.Image:
@@ -417,47 +411,17 @@ def _warp_and_crop(image: Image.Image, detection: _ReceiptDetection | None) -> I
     return image.crop((x, y, x + w, y + h))
 
 
-def _rotate_to_portrait(image: Image.Image) -> tuple[Image.Image, int]:
-    """Поворачивает изображение в портретную ориентацию, если оно лежит боком."""
+def _rotate_clockwise_for_report(image: Image.Image) -> tuple[Image.Image, int]:
+    """Поворачивает чек на 90 градусов вправо для вставки в отчет."""
 
-    if image.width > image.height:
-        return image.rotate(90, expand=True), 90
-    return image, 0
-
-
-def _enhance_receipt(image: Image.Image) -> Image.Image:
-    """Усиливает контраст и читабельность текста."""
-
-    gray = ImageOps.grayscale(image)
-    if cv2 is not None and np is not None:
-        pixels = np.asarray(gray)
-        denoised = cv2.fastNlMeansDenoising(
-            pixels,
-            None,
-            h=4,
-            templateWindowSize=7,
-            searchWindowSize=21,
-        )
-        # Correct slow illumination changes from shadows without losing the
-        # small dark glyphs that OCR and Word need to stay legible.
-        sigma = max(15, min(80, min(image.width, image.height) // 18))
-        background = cv2.GaussianBlur(denoised, (0, 0), sigmaX=sigma, sigmaY=sigma)
-        corrected = cv2.divide(denoised, background, scale=225)
-        gray = Image.fromarray(
-            cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8)).apply(corrected)
-        )
-
-    gray = ImageOps.autocontrast(gray)
-    gray = ImageEnhance.Contrast(gray).enhance(1.55)
-    gray = ImageEnhance.Sharpness(gray).enhance(1.25)
-    return gray.filter(ImageFilter.MedianFilter(size=3))
+    return image.rotate(-90, expand=True), 90
 
 
 def process_receipt_image(
     input_path: Path,
     output_path: Path | None = None,
 ) -> ProcessedImage:
-    """Предобрабатывает чек для OCR и сохраняет результат на диск."""
+    """Обрезает чек без фильтров и поворачивает его вправо для отчета."""
 
     source = Path(input_path)
     target = Path(output_path) if output_path else source.with_name(f"{source.stem}_processed.jpg")
@@ -466,8 +430,7 @@ def process_receipt_image(
     image = _load_pil_image(source)
     receipt_detection = _try_detect_receipt(image)
     image = _warp_and_crop(image, receipt_detection)
-    image, rotated_degrees = _rotate_to_portrait(image)
-    image = _enhance_receipt(image)
+    image, rotated_degrees = _rotate_clockwise_for_report(image)
 
     image.save(target, format="JPEG", quality=92, optimize=True)
     logger.info("Изображение чека обработано: %s -> %s", source, target)

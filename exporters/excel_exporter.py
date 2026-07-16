@@ -86,8 +86,8 @@ def build_excel_report(
     headers = (
         "Дата",
         "Тип чека",
-        "Сумма расхода (тенге)",
         "Основание расхода",
+        "Сумма расхода (тенге)",
         "Статья",
         "Целевое направление",
     )
@@ -102,12 +102,12 @@ def build_excel_report(
     for index, expense in enumerate(expenses, start=start_row):
         report_sheet.cell(index, 1, expense.expense_date.strftime("%d.%m.%Y"))
         report_sheet.cell(index, 2, _receipt_type(expense))
-        amount_cell = report_sheet.cell(index, 3, float(expense.amount))
+        report_sheet.cell(index, 3, expense.category)
+        amount_cell = report_sheet.cell(index, 4, float(expense.amount))
         amount_cell.number_format = EXCEL_STYLES.currency_format
         # The receipt basis and the reporting article are independent fields.
         # Older records without an article stay blank instead of being guessed.
         article = expense.article or ""
-        report_sheet.cell(index, 4, expense.category)
         report_sheet.cell(index, 5, article)
         report_sheet.cell(
             index,
@@ -123,17 +123,17 @@ def build_excel_report(
     total_row = start_row + len(expenses)
     report_sheet.cell(total_row, 2, "ИТОГ:")
     if expenses:
-        report_sheet.cell(total_row, 3, f"=SUM(C{start_row}:C{total_row - 1})")
+        report_sheet.cell(total_row, 4, f"=SUM(D{start_row}:D{total_row - 1})")
     else:
-        report_sheet.cell(total_row, 3, 0)
+        report_sheet.cell(total_row, 4, 0)
     report_sheet.cell(total_row, 5, "ОСТАТОК:")
-    report_sheet.cell(total_row, 6, f"={float(report.budget)}-C{total_row}")
+    report_sheet.cell(total_row, 6, f"={float(report.budget)}-D{total_row}")
     for column in range(1, 7):
         cell = report_sheet.cell(total_row, column)
         cell.fill = total_fill
         cell.font = bold_font
         cell.border = border
-    report_sheet.cell(total_row, 3).number_format = EXCEL_STYLES.currency_format
+    report_sheet.cell(total_row, 4).number_format = EXCEL_STYLES.currency_format
     report_sheet.cell(total_row, 6).number_format = EXCEL_STYLES.currency_format
     report_sheet.cell(total_row, 5).fill = warning_fill
     report_sheet.cell(total_row, 6).fill = warning_fill
@@ -142,8 +142,8 @@ def build_excel_report(
     report_sheet.auto_filter.ref = f"A{header_row}:F{max(header_row, total_row - 1)}"
     report_sheet.column_dimensions["A"].width = 14
     report_sheet.column_dimensions["B"].width = 16
-    report_sheet.column_dimensions["C"].width = 22
-    report_sheet.column_dimensions["D"].width = 24
+    report_sheet.column_dimensions["C"].width = 24
+    report_sheet.column_dimensions["D"].width = 22
     report_sheet.column_dimensions["E"].width = 28
     report_sheet.column_dimensions["F"].width = 24
 

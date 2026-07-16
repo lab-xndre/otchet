@@ -4,7 +4,9 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
-from core.ocr import OCRResult, ReceiptOCR, extract_receipt_fields, parse_amounts, parse_money_value, read_and_extract
+from PIL import Image
+
+from core.ocr import OCRLine, OCRResult, ReceiptOCR, extract_receipt_fields, parse_amounts, parse_money_value, read_and_extract
 
 
 def test_parse_amounts_returns_multiple_money_candidates() -> None:
@@ -121,9 +123,84 @@ def test_tesseract_pass_uses_receipt_languages_and_requested_psm() -> None:
     assert tesseract.call == {
         "image": image,
         "lang": "rus+kaz+eng",
-        "config": "--oem 1 --psm 11",
+        "config": "--dpi 300 --oem 1 --psm 11 -c preserve_interword_spaces=1",
         "output_type": "dict",
     }
+
+
+def test_ocr_variants_include_enhanced_and_binary_copies() -> None:
+    image = Image.new("L", (320, 640), 180)
+
+    variants = ReceiptOCR._ocr_variants(image)
+
+    assert len(variants) == 3
+    assert all(variant.size == image.size for variant in variants)
+    assert set(variants[2].getdata()).issubset({0, 255})
+
+
+def test_tesseract_retries_multiple_variants_for_uncertain_photo(tmp_path: Path) -> None:
+    image_path = tmp_path / "receipt.png"
+    Image.new("RGB", (400, 800), "white").save(image_path)
+    ocr = ReceiptOCR()
+
+    with (
+        patch("core.ocr._load_tesseract", return_value=object()),
+        patch.object(ocr, "_read_tesseract_pass", return_value=[]) as read_pass,
+    ):
+        assert ocr._read_with_tesseract(image_path) == []
+
+    assert read_pass.call_count >= 5
+
+
+def test_tesseract_does_not_join_lines_from_different_passes(tmp_path: Path) -> None:
+    image_path = tmp_path / "receipt.png"
+    Image.new("RGB", (400, 800), "white").save(image_path)
+    ocr = ReceiptOCR()
+    pass_results = [
+        [OCRLine(text="ИТОГО", confidence=0.55)],
+        [OCRLine(text="ЧЕК 607788", confidence=0.95)],
+        [],
+        [],
+        [],
+        [],
+    ]
+
+    with (
+        patch("core.ocr._load_tesseract", return_value=object()),
+        patch.object(ocr, "_read_tesseract_pass", side_effect=pass_results),
+    ):
+        lines = ocr._read_with_tesseract(image_path)
+
+    text = "\n".join(line.text for line in lines)
+    assert not ("ИТОГО" in text and "607788" in text)
+    assert extract_receipt_fields(text)["total_confident"] is False
+
+
+def test_confident_footer_keeps_date_and_merchant_from_full_pass(tmp_path: Path) -> None:
+    image_path = tmp_path / "receipt.png"
+    Image.new("RGB", (400, 800), "white").save(image_path)
+    ocr = ReceiptOCR()
+    pass_results = [
+        [
+            OCRLine(text="Asseimarket", confidence=0.9),
+            OCRLine(text="2026-07-15 22:27", confidence=0.9),
+        ],
+        [],
+        [],
+        [OCRLine(text="ИТОГО 5110.00 тг", confidence=0.95)],
+    ]
+
+    with (
+        patch("core.ocr._load_tesseract", return_value=object()),
+        patch.object(ocr, "_read_tesseract_pass", side_effect=pass_results),
+    ):
+        lines = ocr._read_with_tesseract(image_path)
+
+    fields = extract_receipt_fields("\n".join(line.text for line in lines))
+    assert fields["date"] == date(2026, 7, 15)
+    assert fields["merchant"] == "Asseimarket"
+    assert fields["amount"] == 5110.0
+    assert fields["total_confident"] is True
 
 
 def test_read_and_extract_marks_labeled_total_as_automatic_choice() -> None:
@@ -160,3 +237,163 @@ def test_parse_money_value_uses_final_total_not_first_item_price() -> None:
     )
 
     assert parse_money_value(text) == 5110.0
+
+
+def test_parse_money_value_prioritizes_physical_receipt_footer_labels() -> None:
+    """Footer payment labels win over larger item values and receipt numbers."""
+
+    for label in (
+        "\u0418\u0422\u041e\u0413\u041e",
+        "TOTAL",
+        "\u041a \u041e\u041f\u041b\u0410\u0422\u0415",
+        "\u041e\u041f\u041b\u0410\u0427\u0415\u041d\u041e",
+        "\u0411\u0410\u041d\u041a\u041e\u0412\u0421\u041a\u0418\u0419 \u0421\u0427\u0415\u0422",
+    ):
+        text = "\n".join(
+            [
+                "\u0427\u0435\u043a #607788",
+                "\u0422\u043e\u0432\u0430\u0440 8 900 \u0442\u0433",
+                f"{label}:",
+                "2 950 \u0442\u0433",
+            ]
+        )
+
+        assert parse_money_value(text) == 2950.0
+
+
+def test_total_two_lines_below_label_does_not_use_previous_item_price() -> None:
+    text = "\n".join(["Товар 8 900 тг", "ИТОГО", "KZT", "2 950"])
+
+    fields = extract_receipt_fields(text)
+
+    assert fields["amount"] == 2950.0
+    assert fields["total_confident"] is True
+
+
+def test_missing_total_below_label_does_not_use_previous_item_price() -> None:
+    fields = extract_receipt_fields("Товар 8 900 тг\nИТОГО")
+
+    assert fields["amount"] == 8900.0
+    assert fields["total_confident"] is False
+
+
+def test_item_quantity_and_unit_price_are_not_amount_candidates() -> None:
+    assert parse_money_value("2 шт x 440.00 =880.00тг") == 880.0
+    assert parse_money_value("2x440=880тг") == 880.0
+    assert parse_money_value("ИТОГО: 2x440=880тг") == 880.0
+
+
+def test_negative_payment_status_is_never_a_confident_total() -> None:
+    for status in (
+        "UNPAID",
+        "NOT PAID",
+        "NOT YET PAID",
+        "PAYMENT FAILED",
+        "PAYMENT DECLINED",
+        "НЕ ОПЛАЧЕНО",
+        "ОПЛАТА НЕ ПРОШЛА",
+        "ПЛАТЕЖ ОТКЛОНЕН",
+    ):
+        fields = extract_receipt_fields(f"2 950 тг\n{status}")
+
+        assert fields["amount"] == 2950.0
+        assert fields["total_confident"] is False
+
+
+def test_read_and_extract_limits_electronic_receipt_to_meaningful_amounts() -> None:
+    """Electronic receipts offer the payment amount, not every item or reference number."""
+
+    result = OCRResult(
+        text="\n".join(
+            [
+                "\u042d\u043b\u0435\u043a\u0442\u0440\u043e\u043d\u043d\u044b\u0439 \u0447\u0435\u043a #910045",
+                "\u0422\u043e\u0432\u0430\u0440 1 200 \u0442\u0433",
+                "\u0422\u043e\u0432\u0430\u0440 1 750 \u0442\u0433",
+                "\u0421\u0443\u043c\u043c\u0430 \u043f\u043b\u0430\u0442\u0435\u0436\u0430: 2 950 \u0442\u0433",
+                "\u041a\u043e\u043c\u0438\u0441\u0441\u0438\u044f 0 \u0442\u0433",
+            ]
+        ),
+        lines=(),
+        confidence=0.91,
+        detected_date="2026-07-15",
+        detected_amount=2950.0,
+        total_confident=False,
+        detected_merchant="\u041e\u043f\u043b\u0430\u0442\u0430",
+    )
+
+    with patch("core.ocr.ReceiptOCR.read_image", return_value=result):
+        receipt = read_and_extract(Path("electronic-receipt.jpg"))
+
+    assert receipt.amount == 2950.0
+    assert receipt.amount_options == (2950.0, 1750.0, 1200.0)
+
+
+def test_read_and_extract_requires_manual_input_without_meaningful_amount() -> None:
+    """Bare reference numbers must not be proposed as receipt amounts."""
+
+    result = OCRResult(
+        text="\n".join(["\u0417\u0430\u043a\u0430\u0437 #910045", "\u041a\u043e\u0434 7788", "\u041f\u043e\u0437\u0438\u0446\u0438\u0439 12"]),
+        lines=(),
+        confidence=0.91,
+        detected_date="2026-07-15",
+        detected_amount=None,
+        total_confident=False,
+        detected_merchant="\u041e\u043f\u043b\u0430\u0442\u0430",
+    )
+
+    with patch("core.ocr.ReceiptOCR.read_image", return_value=result):
+        receipt = read_and_extract(Path("uncertain-receipt.jpg"))
+
+    assert receipt.amount == 0.0
+    assert receipt.amount_options == ()
+
+
+def test_read_and_extract_never_returns_more_than_three_options() -> None:
+    result = OCRResult(
+        text="\n".join(["Товар 1 200 тг", "Товар 1 750 тг", "Оплата 2 950 тг"]),
+        lines=(),
+        confidence=0.7,
+        detected_date="2026-07-15",
+        detected_amount=9999.0,
+        total_confident=False,
+        detected_merchant="Магазин",
+    )
+
+    with patch("core.ocr.ReceiptOCR.read_image", return_value=result):
+        receipt = read_and_extract(Path("electronic-receipt.jpg"))
+
+    assert receipt.amount_options == (9999.0, 2950.0, 1750.0)
+
+
+def test_load_image_rotates_word_oriented_receipt_counterclockwise(tmp_path: Path) -> None:
+    """OCR reverses the clockwise rotation applied to files prepared for Word."""
+
+    image_path = tmp_path / "word-oriented-receipt.png"
+    image = Image.new("L", (2, 3), 0)
+    image.paste(255, (0, 2, 2, 3))
+    image.save(image_path)
+
+    loaded = ReceiptOCR._load_image(image_path)
+
+    assert loaded.size == (8, 5)
+    assert loaded.getpixel((0, 0)) == 0
+    assert loaded.getpixel((loaded.width - 1, 0)) == 255
+
+
+def test_paddle_fallback_receives_upright_image(tmp_path: Path) -> None:
+    image_path = tmp_path / "word-oriented-receipt.png"
+    Image.new("RGB", (2, 3), "white").save(image_path)
+
+    class FakePaddle:
+        received_shape = None
+
+        def ocr(self, image, cls=True):
+            self.received_shape = image.shape
+            return []
+
+    engine = FakePaddle()
+    ocr = ReceiptOCR()
+    ocr._paddle_engine = engine
+
+    assert ocr._read_with_paddle(image_path) == []
+    assert engine.received_shape == (5, 8, 3)
