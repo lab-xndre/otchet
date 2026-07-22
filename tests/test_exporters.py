@@ -11,7 +11,7 @@ from PIL import Image
 
 from database.models import Expense, Report
 from exporters.excel_exporter import build_excel_report
-from exporters.word_exporter import build_word_report
+from exporters.word_exporter import _image_stream_for_docx, build_word_report
 
 
 def _sample_report() -> Report:
@@ -164,3 +164,60 @@ def test_build_word_report_uses_processed_receipt_not_original_photo(tmp_path) -
             red, green, blue = embedded.getpixel((0, 0))
     assert blue > red
     assert blue > green
+
+
+def test_image_stream_for_docx_rotates_portrait_clockwise_and_keeps_landscape(tmp_path) -> None:
+    """Word images are visually clockwise, while already-landscape files stay unchanged."""
+
+    portrait = Image.new("RGB", (2, 3), "white")
+    portrait.putpixel((0, 0), (255, 0, 0))
+    portrait.putpixel((1, 0), (0, 255, 0))
+    portrait.putpixel((0, 2), (0, 0, 255))
+    portrait.putpixel((1, 2), (255, 255, 0))
+    portrait_path = tmp_path / "portrait.png"
+    portrait.save(portrait_path)
+
+    with Image.open(_image_stream_for_docx(portrait_path)) as embedded:
+        assert embedded.size == (3, 2)
+        assert [embedded.getpixel(point) for point in [(0, 0), (2, 0), (0, 1), (2, 1)]] == [
+            (0, 0, 255),
+            (255, 0, 0),
+            (255, 255, 0),
+            (0, 255, 0),
+        ]
+
+    landscape = Image.new("RGB", (3, 2), "white")
+    landscape.putpixel((0, 0), (0, 0, 255))
+    landscape.putpixel((2, 0), (255, 0, 0))
+    landscape.putpixel((0, 1), (255, 255, 0))
+    landscape.putpixel((2, 1), (0, 255, 0))
+    landscape_path = tmp_path / "landscape.png"
+    landscape.save(landscape_path)
+
+    with Image.open(_image_stream_for_docx(landscape_path)) as embedded:
+        assert embedded.size == (3, 2)
+        assert [embedded.getpixel(point) for point in [(0, 0), (2, 0), (0, 1), (2, 1)]] == [
+            (0, 0, 255),
+            (255, 0, 0),
+            (255, 255, 0),
+            (0, 255, 0),
+        ]
+
+    exif_landscape = Image.new("RGB", (2, 3), "white")
+    exif_landscape.putpixel((0, 0), (255, 0, 0))
+    exif_landscape.putpixel((1, 0), (0, 255, 0))
+    exif_landscape.putpixel((0, 2), (0, 0, 255))
+    exif_landscape.putpixel((1, 2), (255, 255, 0))
+    exif = exif_landscape.getexif()
+    exif[274] = 8
+    exif_path = tmp_path / "exif-landscape.png"
+    exif_landscape.save(exif_path, exif=exif.tobytes())
+
+    with Image.open(_image_stream_for_docx(exif_path)) as embedded:
+        assert embedded.size == (3, 2)
+        assert [embedded.getpixel(point) for point in [(0, 0), (2, 0), (0, 1), (2, 1)]] == [
+            (0, 255, 0),
+            (255, 255, 0),
+            (255, 0, 0),
+            (0, 0, 255),
+        ]

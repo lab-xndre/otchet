@@ -6,6 +6,7 @@ import asyncio
 import math
 from datetime import date
 from pathlib import Path
+from uuid import uuid4
 
 from aiogram import F, Router
 from aiogram.filters import Command, StateFilter
@@ -47,6 +48,52 @@ router = Router()
 
 MAX_RECEIPT_PHOTO_BYTES = 10 * 1024 * 1024
 MINIMUM_OCR_AMOUNT_CONFIDENCE = 0.82
+RETAKE_RECEIPT_MESSAGE = (
+    "Не удалось надежно выделить границы физического чека. "
+    "Пересними его на ровной поверхности, убери руку из кадра и оставь видимыми все четыре края. "
+    "Если это электронный чек, подтвердите это кнопкой ниже. "
+    "Пока что снимок не добавлен в отчет."
+)
+
+
+def _uncropped_decision_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Переснять физический чек", callback_data="uncropped:retake")],
+            [InlineKeyboardButton(text="Это электронный чек", callback_data="uncropped:electronic")],
+            [InlineKeyboardButton(text="Отмена", callback_data="uncropped:cancel")],
+        ]
+    )
+
+
+def _new_receipt_attempt_id(file_unique_id: str) -> str:
+    """Keeps every upload isolated from previously saved receipt files."""
+
+    return f"{file_unique_id}_{uuid4().hex}"
+
+
+def _discard_receipt_files(*paths: Path) -> None:
+    for path in paths:
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError:
+            continue
+
+
+async def _discard_pending_receipt(state: FSMContext) -> None:
+    data = await state.get_data()
+    draft = data.get("draft") or {}
+    paths = [
+        Path(value)
+        for value in (
+            draft.get("receipt_original_path"),
+            draft.get("receipt_processed_path"),
+        )
+        if value
+    ]
+    if paths:
+        await asyncio.to_thread(_discard_receipt_files, *paths)
+    await state.clear()
 
 
 @router.message(StateFilter(None), F.text == "Отправить чек")
@@ -96,8 +143,12 @@ async def cmd_retry_pending(message: Message) -> None:
 
 
 @router.message(StateFilter(None), F.photo)
+@router.message(ReceiptState.waiting_uncropped_decision, F.photo)
 async def handle_receipt_photo(message: Message, state: FSMContext) -> None:
     """Скачивает фото чека, распознает данные и просит подтверждение."""
+
+    if (await state.get_data()).get("pending_uncropped"):
+        await _discard_pending_receipt(state)
 
     if message.from_user is None:
         await message.answer("Не смог определить Telegram ID. Открой личный чат с ботом и повтори отправку.")
@@ -135,10 +186,25 @@ async def handle_receipt_photo(message: Message, state: FSMContext) -> None:
         await message.answer("Фото слишком большое. Сожми его или сделай новое до 10 MB.")
         return
 
-    original_path = original_dir / f"{photo.file_unique_id}.jpg"
-    processed_path = processed_dir / f"{photo.file_unique_id}.jpg"
+    attempt_id = _new_receipt_attempt_id(photo.file_unique_id)
+    original_path = original_dir / f"{attempt_id}.jpg"
+    processed_path = processed_dir / f"{attempt_id}.jpg"
     await message.bot.download(photo, destination=original_path)
-    await asyncio.to_thread(process_receipt_image, original_path, processed_path)
+    try:
+        processed_image = await asyncio.to_thread(
+            process_receipt_image,
+            original_path,
+            processed_path,
+        )
+    except Exception:
+        await asyncio.to_thread(
+            _discard_receipt_files,
+            original_path,
+            processed_path,
+        )
+        await state.clear()
+        await message.answer(RETAKE_RECEIPT_MESSAGE)
+        return
 
     amount_options: list[float] = []
     ocr_failed = False
@@ -178,8 +244,16 @@ async def handle_receipt_photo(message: Message, state: FSMContext) -> None:
             "total_confident": total_confident,
         }
     )
-    if amount_options:
-        await state.update_data(amount_options=amount_options)
+    await state.update_data(amount_options=amount_options)
+
+    if not processed_image.detected_receipt:
+        await state.update_data(pending_uncropped=True)
+        await state.set_state(ReceiptState.waiting_uncropped_decision)
+        await message.answer(
+            RETAKE_RECEIPT_MESSAGE,
+            reply_markup=_uncropped_decision_keyboard(),
+        )
+        return
 
     if amount_uncertain and len(amount_options) <= 1:
         await state.set_state(ReceiptState.waiting_amount_edit)
@@ -195,6 +269,62 @@ async def handle_receipt_photo(message: Message, state: FSMContext) -> None:
         return
 
     await _ask_receipt_type(message, state)
+
+
+@router.callback_query(
+    StateFilter(ReceiptState.waiting_uncropped_decision),
+    F.data.startswith("uncropped:"),
+)
+async def uncropped_receipt_callback(callback: CallbackQuery, state: FSMContext) -> None:
+    """Asks the user instead of guessing whether an uncropped image is electronic."""
+
+    action = callback.data.split(":", maxsplit=1)[1]
+    if action in {"retake", "cancel"}:
+        await _discard_pending_receipt(state)
+        if callback.message is not None:
+            text = "Пришли новое фото без руки и со всеми четырьмя краями чека."
+            if action == "cancel":
+                text = "Загрузка чека отменена."
+            await callback.message.edit_text(text)
+        await callback.answer()
+        return
+
+    if action != "electronic":
+        await callback.answer("Не понял выбор.", show_alert=True)
+        return
+
+    data = await state.get_data()
+    if not data.get("pending_uncropped") or not data.get("draft"):
+        await state.clear()
+        await callback.answer("Черновик не найден. Отправь чек заново.", show_alert=True)
+        return
+
+    await _update_draft_field(state, "receipt_type", "электронный")
+    await state.update_data(pending_uncropped=False)
+    data = await state.get_data()
+    draft = data["draft"]
+    amount_options = data.get("amount_options") or []
+
+    if callback.message is None:
+        await callback.answer("Не смог открыть сообщение. Отправь чек заново.", show_alert=True)
+        return
+
+    if draft.get("amount_uncertain") and len(amount_options) <= 1:
+        await state.set_state(ReceiptState.waiting_amount_edit)
+        await callback.message.edit_text(
+            "Электронный чек принят. Не смог уверенно прочитать сумму. Введите ее вручную, например 5324."
+        )
+    elif draft.get("amount_uncertain"):
+        await state.set_state(ReceiptState.waiting_confirm)
+        await state.update_data(awaiting_amount_choice=True)
+        await callback.message.edit_text(
+            _amount_choice_text(amount_options),
+            reply_markup=_amount_choice_keyboard(amount_options),
+        )
+    else:
+        await callback.message.edit_text("Электронный чек принят.")
+        await _ask_expense_basis(callback.message, state)
+    await callback.answer()
 
 
 @router.callback_query(StateFilter(ReceiptState.waiting_confirm), F.data.startswith("receipt:"))
@@ -264,7 +394,10 @@ async def receipt_amount_callback(callback: CallbackQuery, state: FSMContext) ->
     await state.update_data(awaiting_amount_choice=False)
     if callback.message is not None:
         await callback.message.edit_text("Сумму выбрал.")
-        await _ask_receipt_type(callback.message, state)
+        if _draft_has_receipt_type(await state.get_data()):
+            await _ask_expense_basis(callback.message, state)
+        else:
+            await _ask_receipt_type(callback.message, state)
     await callback.answer()
 
 

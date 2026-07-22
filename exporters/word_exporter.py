@@ -12,7 +12,7 @@ from docx.enum.section import WD_ORIENT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt
-from PIL import Image
+from PIL import Image, ImageOps
 
 from database.models import Expense, Report
 
@@ -59,9 +59,9 @@ def _image_stream_for_docx(image_path: Path) -> io.BytesIO:
     """Готовит изображение чекa для вставки в Word."""
 
     image = Image.open(image_path)
-    image = image.convert("RGB")
-    if image.width > image.height:
-        image = image.rotate(90, expand=True)
+    image = ImageOps.exif_transpose(image).convert("RGB")
+    if image.height > image.width:
+        image = image.rotate(-90, expand=True)
     image.thumbnail((520, 760))
     stream = io.BytesIO()
     image.save(stream, format="PNG")
