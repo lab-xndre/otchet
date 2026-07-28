@@ -124,6 +124,14 @@ def article_keyboard(prefix: str = "receipt_article") -> InlineKeyboardMarkup:
             ]
             for article in ARTICLE_OPTIONS
         ]
+        + [
+            [
+                InlineKeyboardButton(
+                    text="Ввести свою статью",
+                    callback_data=f"{prefix}:custom",
+                )
+            ]
+        ]
     )
 
 
@@ -139,6 +147,14 @@ def target_direction_keyboard(
                 InlineKeyboardButton(text=direction, callback_data=f"{prefix}:{direction}")
             ]
             for direction in options
+        ]
+        + [
+            [
+                InlineKeyboardButton(
+                    text="Ввести своё направление",
+                    callback_data=f"{prefix}:custom",
+                )
+            ]
         ]
     )
 

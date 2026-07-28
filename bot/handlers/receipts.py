@@ -29,8 +29,6 @@ from core.report_fields import (
     ARTICLE_OPTIONS,
     RECEIPT_TYPES,
     TARGET_DIRECTIONS,
-    article_requires_target_direction,
-    default_target_direction,
 )
 from database.db import connect
 from database.models import ExpenseDraft
@@ -479,6 +477,12 @@ async def article_callback(callback: CallbackQuery, state: FSMContext) -> None:
     """Stores the selected report article independently from the basis."""
 
     article = callback.data.split(":", maxsplit=1)[1]
+    if article == "custom":
+        await state.set_state(ReceiptState.waiting_custom_article)
+        if callback.message is not None:
+            await callback.message.answer("Введите свою статью.")
+        await callback.answer()
+        return
     if article not in ARTICLE_OPTIONS:
         await callback.answer("Не понял статью.", show_alert=True)
         return
@@ -491,9 +495,26 @@ async def article_callback(callback: CallbackQuery, state: FSMContext) -> None:
 
 @router.message(ReceiptState.waiting_article)
 async def receipt_article_text(message: Message) -> None:
-    """Keeps article selection constrained to the reporting form values."""
+    """Directs the user to a standard or custom article button."""
 
-    await message.answer("Выберите статью кнопкой.", reply_markup=article_keyboard())
+    await message.answer(
+        "Выберите статью кнопкой или нажмите «Ввести свою статью».",
+        reply_markup=article_keyboard(),
+    )
+
+
+@router.message(ReceiptState.waiting_custom_article)
+async def custom_article_text(message: Message, state: FSMContext) -> None:
+    """Stores a custom report article and continues to target direction."""
+
+    article = " ".join((message.text or "").split()).strip()
+    if not article:
+        await message.answer("Введите название своей статьи текстом.")
+        return
+    await _update_draft_field(state, "article", article)
+    await _update_draft_field(state, "target_direction", None)
+    await _update_draft_field(state, "manually_edited", True)
+    await _continue_after_article(message, state)
 
 
 @router.callback_query(StateFilter(ReceiptState.waiting_target_direction), F.data.startswith("receipt_target_direction:"))
@@ -501,6 +522,12 @@ async def target_direction_callback(callback: CallbackQuery, state: FSMContext) 
     """Stores the target direction selected for the chosen article."""
 
     target_direction = callback.data.split(":", maxsplit=1)[1]
+    if target_direction == "custom":
+        await state.set_state(ReceiptState.waiting_custom_target_direction)
+        if callback.message is not None:
+            await callback.message.answer("Введите своё целевое направление.")
+        await callback.answer()
+        return
     if target_direction not in TARGET_DIRECTIONS:
         await callback.answer("Не понял целевое направление.", show_alert=True)
         return
@@ -513,9 +540,25 @@ async def target_direction_callback(callback: CallbackQuery, state: FSMContext) 
 
 @router.message(ReceiptState.waiting_target_direction)
 async def target_direction_text(message: Message) -> None:
-    """Keeps target direction selection constrained to report values."""
+    """Directs the user to a standard or custom target-direction button."""
 
-    await message.answer("Выберите целевое направление кнопкой.", reply_markup=target_direction_keyboard())
+    await message.answer(
+        "Выберите целевое направление кнопкой или нажмите «Ввести своё направление».",
+        reply_markup=target_direction_keyboard(),
+    )
+
+
+@router.message(ReceiptState.waiting_custom_target_direction)
+async def custom_target_direction_text(message: Message, state: FSMContext) -> None:
+    """Stores a custom target direction and returns to confirmation."""
+
+    target_direction = " ".join((message.text or "").split()).strip()
+    if not target_direction:
+        await message.answer("Введите своё целевое направление текстом.")
+        return
+    await _update_draft_field(state, "target_direction", target_direction)
+    await _update_draft_field(state, "manually_edited", True)
+    await _show_confirmation(message, state)
 
 
 @router.message(StateFilter(None), ~F.photo)
@@ -557,15 +600,10 @@ async def _ask_target_direction(message: Message, state: FSMContext) -> None:
 
 
 async def _continue_after_article(message: Message, state: FSMContext) -> None:
-    """Requests a direction when needed, otherwise completes the receipt draft."""
+    """Always requests an explicit target direction after an article."""
 
-    draft = (await state.get_data()).get("draft", {})
-    article = str(draft.get("article") or "")
-    if article_requires_target_direction(article):
-        await _ask_target_direction(message, state)
-        return
-    await _update_draft_field(state, "target_direction", default_target_direction(article))
-    await _show_confirmation(message, state)
+    await _update_draft_field(state, "target_direction", None)
+    await _ask_target_direction(message, state)
 
 
 async def _show_confirmation(message: Message, state: FSMContext) -> None:

@@ -33,7 +33,9 @@ class ReceiptState(StatesGroup):
     waiting_receipt_type = State()
     waiting_expense_basis = State()
     waiting_article = State()
+    waiting_custom_article = State()
     waiting_target_direction = State()
+    waiting_custom_target_direction = State()
     waiting_date_edit = State()
     waiting_amount_edit = State()
 

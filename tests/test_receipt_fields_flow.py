@@ -11,11 +11,22 @@ from bot.handlers.receipts import (
     _discard_receipt_files,
     _new_receipt_attempt_id,
     _uncropped_decision_keyboard,
+    article_callback,
+    custom_article_text,
+    custom_target_direction_text,
     receipt_expense_basis,
+    target_direction_callback,
     uncropped_receipt_callback,
 )
+from bot.keyboards import article_keyboard, target_direction_keyboard
 from bot.states import ReceiptState
-from core.report_fields import article_requires_target_direction, default_article, default_target_direction
+from core.report_fields import (
+    ARTICLE_OPTIONS,
+    TARGET_DIRECTIONS,
+    article_requires_target_direction,
+    default_article,
+    default_target_direction,
+)
 
 
 class _State:
@@ -87,8 +98,8 @@ def test_food_basis_is_not_converted_to_organizers_article() -> None:
     assert message.answers[-1][0] == "Выберите статью для отчета."
 
 
-def test_article_with_default_direction_skips_direction_question() -> None:
-    """A campus article can proceed directly to confirmation."""
+def test_every_article_requires_an_explicit_direction() -> None:
+    """No article silently chooses a target direction."""
 
     state = _State(
         {
@@ -104,24 +115,80 @@ def test_article_with_default_direction_skips_direction_question() -> None:
 
     _run(_continue_after_article(message, state))
 
-    assert state.data["draft"]["target_direction"] == "Расходы кампуса"
-    assert state.current_state == ReceiptState.waiting_confirm
-    assert "Статья: Расходы кампуса" in message.answers[-1][0]
-
-
-def test_event_article_requires_separate_direction_choice() -> None:
-    """Event procurement preserves the separate target-direction step."""
-
-    assert article_requires_target_direction("Закуп для мероприятия")
-    assert default_target_direction("Закуп для мероприятия") is None
-
-    state = _State({"article": "Закуп для мероприятия", "target_direction": None})
-    message = _Message()
-
-    _run(_continue_after_article(message, state))
-
+    assert state.data["draft"]["target_direction"] is None
     assert state.current_state == ReceiptState.waiting_target_direction
     assert message.answers[-1][0] == "Выберите целевое направление."
+
+
+def test_report_field_choices_match_the_bot_requirements() -> None:
+    assert ARTICLE_OPTIONS == (
+        "Событие сборы активистов",
+        "Расходы кампуса",
+        "Логистика",
+    )
+    assert TARGET_DIRECTIONS == ("События в кампусе", "Расходы")
+    assert article_requires_target_direction("Логистика")
+    assert default_target_direction("Логистика") is None
+
+
+def test_article_and_direction_keyboards_include_custom_buttons() -> None:
+    article_buttons = [row[0] for row in article_keyboard().inline_keyboard]
+    direction_buttons = [row[0] for row in target_direction_keyboard().inline_keyboard]
+
+    assert [button.text for button in article_buttons] == [
+        *ARTICLE_OPTIONS,
+        "Ввести свою статью",
+    ]
+    assert article_buttons[-1].callback_data == "receipt_article:custom"
+    assert [button.text for button in direction_buttons] == [
+        *TARGET_DIRECTIONS,
+        "Ввести своё направление",
+    ]
+    assert direction_buttons[-1].callback_data == "receipt_target_direction:custom"
+
+
+def test_custom_article_is_saved_before_direction_choice() -> None:
+    state = _State({"article": None, "target_direction": None})
+    prompt = _Message()
+    callback = _Callback("receipt_article:custom", prompt)
+
+    _run(article_callback(callback, state))
+
+    assert state.current_state == ReceiptState.waiting_custom_article
+    assert prompt.answers[-1][0] == "Введите свою статью."
+
+    custom_value = _Message("  Поддержка волонтёров  ")
+    _run(custom_article_text(custom_value, state))
+
+    assert state.data["draft"]["article"] == "Поддержка волонтёров"
+    assert state.current_state == ReceiptState.waiting_target_direction
+
+
+def test_custom_target_direction_is_saved_in_confirmation() -> None:
+    state = _State(
+        {
+            "expense_date": "2026-03-17",
+            "amount": 2950,
+            "receipt_type": "электронный",
+            "category": "вода",
+            "article": "Логистика",
+            "target_direction": None,
+        }
+    )
+    prompt = _Message()
+    callback = _Callback("receipt_target_direction:custom", prompt)
+
+    _run(target_direction_callback(callback, state))
+
+    assert state.current_state == ReceiptState.waiting_custom_target_direction
+    assert prompt.answers[-1][0] == "Введите своё целевое направление."
+
+    custom_value = _Message("  Выездное событие  ")
+    _run(custom_target_direction_text(custom_value, state))
+
+    assert state.data["draft"]["target_direction"] == "Выездное событие"
+    assert state.current_state == ReceiptState.waiting_confirm
+    assert "Целевое направление: Выездное событие" in custom_value.answers[-1][0]
 
 
 def test_amount_is_asked_only_when_ocr_is_missing_or_uncertain() -> None:
