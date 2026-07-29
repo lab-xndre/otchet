@@ -14,8 +14,8 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery
 from aiogram.types import FSInputFile, Message
 
-from bot.keyboards import category_keyboard, report_exists_keyboard
-from bot.states import ReportState
+from bot.keyboards import category_keyboard, processing_mode_keyboard, report_exists_keyboard
+from bot.states import ReceiptState, ReportState
 from config import get_settings
 from core.date_parser import parse_command_period_start, parse_date_text
 from core.report_fields import default_article, default_target_direction
@@ -76,7 +76,12 @@ async def cmd_new_report(message: Message, state: FSMContext) -> None:
             float(user.monthly_budget or 0),
             title=period_start.strftime("%Y-%m"),
         )
-    await message.answer(f"✅ Новый отчёт создан. ID: {report_id}")
+    await state.set_state(ReceiptState.waiting_processing_mode)
+    await message.answer(
+        f"✅ Новый отчёт создан. ID: {report_id}\n\n"
+        "Перед отправкой чеков выберите режим обработки. Если чек уже обрезан сканером телефона или получен в электронном виде, выберите первый вариант: бот не станет обрезать его и только один раз повернёт вправо.",
+        reply_markup=processing_mode_keyboard(),
+    )
 
 
 @router.callback_query(StateFilter(ReportState.waiting_period_start), F.data.startswith("report:"))
@@ -121,8 +126,12 @@ async def report_choice_callback(callback: CallbackQuery, state: FSMContext) -> 
             title=period_start.strftime("%Y-%m"),
         )
 
-    await state.clear()
-    await callback.message.edit_text(f"✅ Новый отчёт создан. ID: {report_id}")
+    await state.set_state(ReceiptState.waiting_processing_mode)
+    await callback.message.edit_text(
+        f"✅ Новый отчёт создан. ID: {report_id}\n\n"
+        "Перед отправкой чеков выберите режим обработки. Если чек уже обрезан сканером телефона или получен в электронном виде, выберите первый вариант: бот не станет обрезать его и только один раз повернёт вправо.",
+        reply_markup=processing_mode_keyboard(),
+    )
     await callback.answer()
 
 

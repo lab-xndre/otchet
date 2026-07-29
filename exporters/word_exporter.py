@@ -60,8 +60,6 @@ def _image_stream_for_docx(image_path: Path) -> io.BytesIO:
 
     image = Image.open(image_path)
     image = ImageOps.exif_transpose(image).convert("RGB")
-    if image.height > image.width:
-        image = image.rotate(-90, expand=True)
     image.thumbnail((520, 760))
     stream = io.BytesIO()
     image.save(stream, format="PNG")

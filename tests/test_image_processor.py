@@ -3,7 +3,13 @@ from __future__ import annotations
 from PIL import Image, ImageDraw
 
 from core.image_processor import (
+    _ReceiptDetection,
     _detect_from_side_lines,
+    _detect_qr_from_finder_patterns,
+    _detect_qr_polygons,
+    _expand_quadrilateral,
+    _image_is_qr_dominant,
+    _qr_dominates_detection,
     _trim_warped_background,
     cv2,
     np,
@@ -104,6 +110,7 @@ def test_warp_background_trim_removes_top_and_side_strips_but_keeps_footer():
     trimmed = _trim_warped_background(image)
 
     assert trimmed.width < image.width
+    assert trimmed.width >= image.width - 8
     assert trimmed.height < image.height
     assert trimmed.getpixel((trimmed.width // 2, 3)) > 200
     assert trimmed.getpixel((trimmed.width // 2, trimmed.height - 1)) < 100
@@ -123,6 +130,161 @@ def test_process_receipt_image_keeps_full_photo_when_no_boundary_is_found(tmp_pa
     processed = Image.open(target).convert("RGB")
     red, green, blue = processed.getpixel((processed.width // 2, processed.height // 2))
     assert blue > green > red
+
+
+def test_small_inner_rectangle_is_not_treated_as_the_whole_receipt(tmp_path):
+    if cv2 is None or np is None:
+        return
+
+    source = tmp_path / "small_inner_block.jpg"
+    target = tmp_path / "small_inner_block_processed.jpg"
+    image = Image.new("RGB", (700, 900), (55, 55, 55))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((245, 280, 455, 610), fill=(245, 245, 245))
+    for y in range(320, 590, 45):
+        draw.line((265, y, 435, y), fill=(25, 25, 25), width=5)
+    image.save(source)
+
+    result = process_receipt_image(source, target)
+
+    assert result.detected_receipt is False
+    assert result.crop_applied is False
+    assert (result.width, result.height) == (900, 700)
+
+
+def test_process_receipt_image_pre_scanned_only_rotates_and_skips_boundary_gate(tmp_path):
+    source = tmp_path / "pre_scanned.png"
+    target = tmp_path / "pre_scanned_processed.jpg"
+    image = Image.new("RGB", (400, 600), (40, 120, 200))
+    image.save(source)
+
+    result = process_receipt_image(source, target, crop_mode="pre_scanned")
+
+    assert result.detected_receipt is True
+    assert (result.width, result.height) == (600, 400)
+    assert result.rotated_degrees == 90
+
+
+def test_process_receipt_image_writes_upright_lossless_ocr_intermediate(tmp_path):
+    source = tmp_path / "scan.png"
+    report_target = tmp_path / "scan_report.jpg"
+    ocr_target = tmp_path / "scan_ocr.png"
+    image = Image.new("RGB", (120, 200), "white")
+    ImageDraw.Draw(image).rectangle((10, 150, 110, 190), fill="black")
+    image.save(source)
+
+    result = process_receipt_image(
+        source,
+        report_target,
+        crop_mode="pre_scanned",
+        ocr_output_path=ocr_target,
+    )
+
+    assert result.ocr_path == ocr_target
+    with Image.open(ocr_target) as ocr_image:
+        assert ocr_image.size == (120, 200)
+    with Image.open(report_target) as report_image:
+        assert report_image.size == (200, 120)
+
+
+def test_report_rotation_is_absolute_and_rebuilt_from_original(tmp_path):
+    source = tmp_path / "source.png"
+    target = tmp_path / "preview.jpg"
+    Image.new("RGB", (120, 200), "white").save(source)
+
+    first = process_receipt_image(
+        source,
+        target,
+        crop_mode="pre_scanned",
+        report_rotation_degrees=180,
+    )
+    second = process_receipt_image(
+        source,
+        target,
+        crop_mode="pre_scanned",
+        report_rotation_degrees=90,
+    )
+
+    assert (first.width, first.height, first.rotated_degrees) == (120, 200, 180)
+    assert (second.width, second.height, second.rotated_degrees) == (200, 120, 90)
+
+
+def test_qr_footprint_is_never_accepted_as_receipt_crop(tmp_path):
+    if cv2 is None or np is None or not hasattr(cv2, "QRCodeEncoder_create"):
+        return
+
+    qr = cv2.QRCodeEncoder_create().encode("https://example.test/electronic-receipt/25")
+    qr = cv2.resize(qr, (320, 320), interpolation=cv2.INTER_NEAREST)
+    canvas = np.full((700, 500, 3), 238, dtype=np.uint8)
+    canvas[190:510, 90:410] = np.repeat(qr[:, :, None], 3, axis=2)
+    image = Image.fromarray(canvas)
+    source = tmp_path / "electronic_qr.png"
+    target = tmp_path / "electronic_qr_processed.jpg"
+    image.save(source)
+
+    qr_polygons = _detect_qr_polygons(np.asarray(image))
+    assert qr_polygons
+    qr_points = qr_polygons[0]
+    x, y, width, height = cv2.boundingRect(qr_points.astype("int32"))
+    candidate = _ReceiptDetection(
+        bounds=(x, y, width, height),
+        quadrilateral=tuple((float(px), float(py)) for px, py in qr_points),
+    )
+    assert _qr_dominates_detection(candidate, qr_polygons)
+
+    result = process_receipt_image(source, target)
+
+    assert result.detected_receipt is False
+    assert result.crop_applied is False
+    assert (result.width, result.height) == (700, 500)
+
+
+def test_dense_qr_with_damaged_payload_is_found_from_finder_patterns():
+    if cv2 is None or np is None or not hasattr(cv2, "QRCodeEncoder_create"):
+        return
+
+    qr = cv2.QRCodeEncoder_create().encode(
+        "https://example.test/electronic-receipt/" + "dense-data-" * 40
+    )
+    qr = cv2.resize(qr, (360, 360), interpolation=cv2.INTER_NEAREST)
+    rgb = np.repeat(qr[:, :, None], 3, axis=2)
+    # Simulate an electronic-payment logo and enough payload damage to make
+    # decoding unreliable while preserving the three structural finders.
+    rgb[135:225, 135:225] = (245, 245, 245)
+    rgb[158:202, 158:202] = (185, 45, 45)
+    image = Image.fromarray(rgb)
+
+    finder_polygons = _detect_qr_from_finder_patterns(np.asarray(image))
+
+    assert finder_polygons
+    assert _image_is_qr_dominant(image) is True
+
+
+def test_receipt_text_grid_is_not_mistaken_for_dominant_qr():
+    if cv2 is None or np is None:
+        return
+
+    image = Image.new("RGB", (760, 520), "white")
+    draw = ImageDraw.Draw(image)
+    for row in range(14):
+        y = 35 + row * 31
+        draw.rectangle((45, y, 230 + row % 3 * 25, y + 8), fill="black")
+        draw.rectangle((470, y, 690, y + 8), fill="black")
+    draw.rectangle((30, 20, 730, 500), outline=(150, 150, 150), width=3)
+
+    assert _detect_qr_from_finder_patterns(np.asarray(image)) == []
+    assert _image_is_qr_dominant(image) is False
+
+
+def test_crop_quadrilateral_expands_outward_to_preserve_weak_edges():
+    points = ((100.0, 80.0), (300.0, 80.0), (300.0, 420.0), (100.0, 420.0))
+
+    expanded = _expand_quadrilateral(points, (400, 500))
+
+    assert expanded[0][0] < points[0][0]
+    assert expanded[0][1] < points[0][1]
+    assert expanded[2][0] > points[2][0]
+    assert expanded[2][1] > points[2][1]
 
 
 def test_process_receipt_image_preserves_color_without_visual_filters(tmp_path):

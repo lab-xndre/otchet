@@ -380,6 +380,53 @@ def test_load_image_rotates_word_oriented_receipt_counterclockwise(tmp_path: Pat
     assert loaded.getpixel((loaded.width - 1, 0)) == 255
 
 
+def test_load_image_keeps_upright_ocr_intermediate_orientation(tmp_path: Path) -> None:
+    image_path = tmp_path / "upright-ocr.png"
+    image = Image.new("L", (2, 3), 0)
+    image.paste(255, (0, 2, 2, 3))
+    image.save(image_path)
+
+    loaded = ReceiptOCR._load_image(image_path, report_oriented=False)
+
+    assert loaded.size == (5, 8)
+    assert loaded.getpixel((0, 0)) == 0
+    assert loaded.getpixel((0, loaded.height - 1)) == 255
+
+
+def test_confident_first_pass_skips_expensive_ocr_variants(tmp_path: Path) -> None:
+    image_path = tmp_path / "receipt.png"
+    Image.new("RGB", (400, 800), "white").save(image_path)
+    ocr = ReceiptOCR()
+    confident = [OCRLine(text="TOTAL 5110.00", confidence=0.96)]
+
+    with (
+        patch("core.ocr._load_tesseract", return_value=object()),
+        patch.object(ocr, "_read_tesseract_pass", return_value=confident) as read_pass,
+        patch.object(ocr, "_ocr_variants") as variants,
+    ):
+        lines = ocr._read_with_tesseract(image_path)
+
+    assert lines == confident
+    assert read_pass.call_count == 1
+    variants.assert_not_called()
+
+
+def test_weak_first_pass_retries_upside_down_orientation(tmp_path: Path) -> None:
+    image_path = tmp_path / "upside-down-receipt.png"
+    Image.new("RGB", (400, 800), "white").save(image_path)
+    ocr = ReceiptOCR()
+    corrected = [OCRLine(text="TOTAL 5110.00", confidence=0.96)]
+
+    with (
+        patch("core.ocr._load_tesseract", return_value=object()),
+        patch.object(ocr, "_read_tesseract_pass", side_effect=[[], corrected]) as read_pass,
+    ):
+        lines = ocr._read_with_tesseract(image_path)
+
+    assert lines == corrected
+    assert read_pass.call_count == 2
+
+
 def test_paddle_fallback_receives_upright_image(tmp_path: Path) -> None:
     image_path = tmp_path / "word-oriented-receipt.png"
     Image.new("RGB", (2, 3), "white").save(image_path)

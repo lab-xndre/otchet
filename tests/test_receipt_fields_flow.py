@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import patch
 
+from PIL import Image
+
 from bot.handlers.receipts import (
     _amount_needs_confirmation,
     _continue_after_article,
+    _continue_after_image_review,
     _discard_receipt_files,
     _new_receipt_attempt_id,
     _uncropped_decision_keyboard,
@@ -18,7 +21,12 @@ from bot.handlers.receipts import (
     target_direction_callback,
     uncropped_receipt_callback,
 )
-from bot.keyboards import article_keyboard, target_direction_keyboard
+from bot.keyboards import (
+    article_keyboard,
+    image_review_keyboard,
+    processing_mode_keyboard,
+    target_direction_keyboard,
+)
 from bot.states import ReceiptState
 from core.report_fields import (
     ARTICLE_OPTIONS,
@@ -52,12 +60,16 @@ class _Message:
     def __init__(self, text: str = "") -> None:
         self.text = text
         self.answers: list[tuple[str, object | None]] = []
+        self.photos: list[tuple[object, str, object | None]] = []
 
     async def answer(self, text: str, reply_markup=None) -> None:
         self.answers.append((text, reply_markup))
 
     async def edit_text(self, text: str, reply_markup=None) -> None:
         self.answers.append((text, reply_markup))
+
+    async def answer_photo(self, photo, caption: str, reply_markup=None) -> None:
+        self.photos.append((photo, caption, reply_markup))
 
 
 class _Callback:
@@ -206,9 +218,56 @@ def test_uncropped_photo_requires_explicit_physical_or_electronic_decision() -> 
 
     assert [row[0].callback_data for row in keyboard.inline_keyboard] == [
         "uncropped:retake",
+        "uncropped:no_crop",
         "uncropped:electronic",
         "uncropped:cancel",
     ]
+
+
+def test_image_review_keyboard_exposes_safe_edit_controls() -> None:
+    callbacks = [
+        button.callback_data
+        for row in image_review_keyboard().inline_keyboard
+        for button in row
+    ]
+
+    assert callbacks == [
+        "image_review:accept",
+        "image_review:reset",
+        "image_review:right",
+        "image_review:left",
+        "image_review:180",
+        "image_review:no_crop",
+        "image_review:cancel",
+    ]
+
+
+def test_pre_scanned_mode_is_the_first_safe_choice() -> None:
+    callbacks = [
+        row[0].callback_data
+        for row in processing_mode_keyboard().inline_keyboard
+    ]
+
+    assert callbacks == [
+        "processing_mode:pre_scanned",
+        "processing_mode:auto_crop",
+    ]
+
+
+def test_approved_image_continues_to_receipt_type() -> None:
+    state = _State(
+        {
+            "amount_uncertain": False,
+            "receipt_type": None,
+        }
+    )
+    state.data["amount_options"] = [5110.0]
+    message = _Message()
+
+    _run(_continue_after_image_review(message, state))
+
+    assert state.current_state == ReceiptState.waiting_receipt_type
+    assert message.answers[-1][0] == "Какой это тип чека?"
 
 
 def test_every_receipt_attempt_uses_a_unique_path_stem() -> None:
@@ -220,11 +279,16 @@ def test_every_receipt_attempt_uses_a_unique_path_stem() -> None:
     assert first != second
 
 
-def test_uncropped_electronic_choice_continues_without_guessing() -> None:
+def test_uncropped_electronic_choice_rebuilds_and_opens_preview(tmp_path) -> None:
+    original = tmp_path / "original.png"
+    processed = tmp_path / "processed.jpg"
+    Image.new("RGB", (300, 500), "white").save(original)
     state = _State(
         {
             "receipt_type": None,
             "amount_uncertain": False,
+            "receipt_original_path": str(original),
+            "receipt_processed_path": str(processed),
         }
     )
     state.data.update(pending_uncropped=True, amount_options=[5110.0])
@@ -235,8 +299,35 @@ def test_uncropped_electronic_choice_continues_without_guessing() -> None:
 
     assert state.data["draft"]["receipt_type"] == "электронный"
     assert state.data["pending_uncropped"] is False
-    assert state.current_state == ReceiptState.waiting_expense_basis
-    assert message.answers[-1][0] == "На что потрачено? Укажите основание, например: вода, еда или Wi-Fi."
+    assert state.data["processing_mode"] == "pre_scanned"
+    assert state.current_state == ReceiptState.waiting_image_review
+    assert message.photos
+    assert "без обрезки" in message.photos[-1][1]
+
+
+def test_uncropped_scanned_choice_keeps_receipt_type_unset(tmp_path) -> None:
+    original = tmp_path / "original.png"
+    processed = tmp_path / "processed.jpg"
+    Image.new("RGB", (300, 500), "white").save(original)
+    state = _State(
+        {
+            "receipt_type": None,
+            "amount_uncertain": False,
+            "receipt_original_path": str(original),
+            "receipt_processed_path": str(processed),
+        }
+    )
+    state.data.update(pending_uncropped=True, amount_options=[5110.0])
+    message = _Message()
+    callback = _Callback("uncropped:no_crop", message)
+
+    _run(uncropped_receipt_callback(callback, state))
+
+    assert state.data["draft"]["receipt_type"] is None
+    assert state.data["pending_uncropped"] is False
+    assert state.data["processing_mode"] == "pre_scanned"
+    assert state.current_state == ReceiptState.waiting_image_review
+    assert message.photos
 
 
 def test_discard_receipt_files_removes_rejected_photo(tmp_path) -> None:

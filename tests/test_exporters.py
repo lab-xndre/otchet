@@ -9,6 +9,7 @@ from docx import Document
 from openpyxl import load_workbook
 from PIL import Image
 
+from core.image_processor import process_receipt_image
 from database.models import Expense, Report
 from exporters.excel_exporter import build_excel_report
 from exporters.word_exporter import _image_stream_for_docx, build_word_report
@@ -166,8 +167,8 @@ def test_build_word_report_uses_processed_receipt_not_original_photo(tmp_path) -
     assert blue > green
 
 
-def test_image_stream_for_docx_rotates_portrait_clockwise_and_keeps_landscape(tmp_path) -> None:
-    """Word images are visually clockwise, while already-landscape files stay unchanged."""
+def test_image_stream_for_docx_preserves_prepared_orientation(tmp_path) -> None:
+    """Word export never rotates a file that was already prepared by the pipeline."""
 
     portrait = Image.new("RGB", (2, 3), "white")
     portrait.putpixel((0, 0), (255, 0, 0))
@@ -178,12 +179,12 @@ def test_image_stream_for_docx_rotates_portrait_clockwise_and_keeps_landscape(tm
     portrait.save(portrait_path)
 
     with Image.open(_image_stream_for_docx(portrait_path)) as embedded:
-        assert embedded.size == (3, 2)
-        assert [embedded.getpixel(point) for point in [(0, 0), (2, 0), (0, 1), (2, 1)]] == [
-            (0, 0, 255),
+        assert embedded.size == (2, 3)
+        assert [embedded.getpixel(point) for point in [(0, 0), (1, 0), (0, 2), (1, 2)]] == [
             (255, 0, 0),
-            (255, 255, 0),
             (0, 255, 0),
+            (0, 0, 255),
+            (255, 255, 0),
         ]
 
     landscape = Image.new("RGB", (3, 2), "white")
@@ -221,3 +222,21 @@ def test_image_stream_for_docx_rotates_portrait_clockwise_and_keeps_landscape(tm
             (255, 0, 0),
             (0, 0, 255),
         ]
+
+
+def test_landscape_source_is_rotated_exactly_once_across_pipeline_and_word(tmp_path) -> None:
+    """Regression for landscape electronic receipts that used to end upside down."""
+
+    source = tmp_path / "landscape_source.png"
+    processed = tmp_path / "report_ready.jpg"
+    Image.new("RGB", (360, 220), "white").save(source)
+
+    result = process_receipt_image(
+        source,
+        processed,
+        crop_mode="pre_scanned",
+    )
+
+    assert (result.width, result.height, result.rotated_degrees) == (220, 360, 90)
+    with Image.open(_image_stream_for_docx(processed)) as embedded:
+        assert embedded.size == (220, 360)

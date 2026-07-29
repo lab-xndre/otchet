@@ -114,6 +114,50 @@ def receipt_type_keyboard(prefix: str = "receipt_type") -> InlineKeyboardMarkup:
     )
 
 
+def processing_mode_keyboard(prefix: str = "processing_mode") -> InlineKeyboardMarkup:
+    """Choose whether the incoming image may be cropped."""
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🧾 Уже отсканирован / электронный — без обрезки",
+                    callback_data=f"{prefix}:pre_scanned",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="📷 Обычное фото с фоном — найти края",
+                    callback_data=f"{prefix}:auto_crop",
+                )
+            ],
+        ]
+    )
+
+
+def image_review_keyboard(prefix: str = "image_review") -> InlineKeyboardMarkup:
+    """Controls for a lossless rebuild of the processed receipt preview."""
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Изображение верное", callback_data=f"{prefix}:accept")],
+            [
+                InlineKeyboardButton(
+                    text="↻ Сбросить: 90° вправо",
+                    callback_data=f"{prefix}:reset",
+                )
+            ],
+            [
+                InlineKeyboardButton(text="↻ Вправо", callback_data=f"{prefix}:right"),
+                InlineKeyboardButton(text="↺ Влево", callback_data=f"{prefix}:left"),
+                InlineKeyboardButton(text="↕ 180°", callback_data=f"{prefix}:180"),
+            ],
+            [InlineKeyboardButton(text="🧾 Оригинал без обрезки", callback_data=f"{prefix}:no_crop")],
+            [InlineKeyboardButton(text="❌ Отменить чек", callback_data=f"{prefix}:cancel")],
+        ]
+    )
+
+
 def article_keyboard(prefix: str = "receipt_article") -> InlineKeyboardMarkup:
     """Returns buttons for the report article selected by the user."""
 

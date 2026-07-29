@@ -511,14 +511,31 @@ class ReceiptOCR:
         return bool(nearby_confidences) and sum(nearby_confidences) / len(nearby_confidences) < 0.72
 
     @staticmethod
-    def _load_image(image_path: Path) -> Any:
+    def _needs_orientation_retry(lines: list[OCRLine]) -> bool:
+        """Retry upside-down input only when the cheap first pass is weak."""
+
+        if not lines:
+            return True
+        text = "\n".join(line.text for line in lines)
+        average_confidence = sum(line.confidence for line in lines) / len(lines)
+        labeled_total = _find_labeled_total(text)
+        if labeled_total is not None and labeled_total.score >= 110:
+            return False
+        if _parse_receipt_date(text) is not None and average_confidence >= 0.55:
+            return False
+        return len(lines) < 6 or average_confidence < 0.72
+
+    @staticmethod
+    def _load_image(image_path: Path, *, report_oriented: bool = True) -> Any:
         from PIL import Image, ImageEnhance, ImageOps
 
         with Image.open(image_path) as source:
             image = ImageOps.exif_transpose(source).convert("L")
-        # Processed receipts are stored clockwise for Word; restore their reading
-        # orientation before OCR so Tesseract sees horizontal text.
-        image = image.rotate(90, expand=True)
+        if report_oriented:
+            # Processed receipts are stored clockwise for Word; restore their
+            # reading orientation before OCR when no upright intermediate was
+            # supplied.
+            image = image.rotate(90, expand=True)
         image = ImageOps.autocontrast(image)
         scale = min(2.5, max(1.0, 1600 / max(image.width, 1)))
         if scale > 1:
@@ -591,10 +608,14 @@ class ReceiptOCR:
         )
         return self._collect_tesseract_lines(data)
 
-    def _read_with_tesseract(self, image_path: Path) -> list[OCRLine]:
+    def _read_with_tesseract(
+        self,
+        image_path: Path,
+        *,
+        report_oriented: bool = True,
+    ) -> list[OCRLine]:
         tesseract = _load_tesseract()
-        image = self._load_image(image_path)
-        variants = self._ocr_variants(image)
+        image = self._load_image(image_path, report_oriented=report_oriented)
         passes: list[list[OCRLine]] = []
         full_passes: list[list[OCRLine]] = []
 
@@ -616,7 +637,33 @@ class ReceiptOCR:
             text = "\n".join(line.text for line in pass_lines)
             return not self._needs_footer_retry(pass_lines, text)
 
-        for variant in variants:
+        # The normal grayscale image is cheap and usually sufficient. Build
+        # denoised/binary variants only after the first pass proves uncertain.
+        base_lines = self._read_tesseract_pass(tesseract, image, psm=6)
+        if base_lines:
+            full_passes.append(base_lines)
+        if add_pass(base_lines):
+            return passes[-1]
+
+        working_image = image
+        if self._needs_orientation_retry(base_lines):
+            upside_down_candidate = image.rotate(180, expand=True)
+            rotated_lines = self._read_tesseract_pass(
+                tesseract,
+                upside_down_candidate,
+                psm=6,
+            )
+            if rotated_lines:
+                full_passes.append(rotated_lines)
+            if add_pass(rotated_lines):
+                return passes[-1]
+            if rotated_lines and (
+                not base_lines or pass_rank(rotated_lines) > pass_rank(base_lines)
+            ):
+                working_image = upside_down_candidate
+
+        variants = self._ocr_variants(working_image)
+        for variant in variants[1:]:
             pass_lines = self._read_tesseract_pass(tesseract, variant, psm=6)
             if pass_lines:
                 full_passes.append(pass_lines)
@@ -625,7 +672,10 @@ class ReceiptOCR:
 
         # The lower half normally contains ИТОГО/ОПЛАЧЕНО. PSM 11 helps
         # when the label and right-aligned amount are separated by shadows.
-        for index, variant in enumerate(reversed(variants)):
+        # Bound worst-case CPU usage: after the optional 180° check, retry at
+        # most the two strongest enhanced footer variants.
+        footer_variants = list(reversed(variants))[:2]
+        for index, variant in enumerate(footer_variants):
             footer = self._footer_image_for_retry(variant)
             if footer is None:
                 continue
@@ -646,7 +696,12 @@ class ReceiptOCR:
 
         return max(passes, key=pass_rank)
 
-    def _read_with_paddle(self, image_path: Path) -> list[OCRLine]:
+    def _read_with_paddle(
+        self,
+        image_path: Path,
+        *,
+        report_oriented: bool = True,
+    ) -> list[OCRLine]:
         if self._paddle_engine is None:
             PaddleOCR = _load_paddle_ocr()
             self._paddle_engine = PaddleOCR(
@@ -657,7 +712,10 @@ class ReceiptOCR:
             )
         import numpy as np
 
-        upright_image = self._load_image(image_path).convert("RGB")
+        upright_image = self._load_image(
+            image_path,
+            report_oriented=report_oriented,
+        ).convert("RGB")
         return self._collect_paddle_lines(
             self._paddle_engine.ocr(np.asarray(upright_image), cls=True)
         )
@@ -667,15 +725,23 @@ class ReceiptOCR:
         image_path: Path,
         known_categories: list[str] | None = None,
         category_usage: dict[str, int] | None = None,
+        *,
+        report_oriented: bool = True,
     ) -> OCRResult:
         """Запускает OCR по изображению чека."""
 
         try:
-            lines = self._read_with_tesseract(image_path)
+            lines = self._read_with_tesseract(
+                image_path,
+                report_oriented=report_oriented,
+            )
         except Exception as tesseract_error:  # pragma: no cover - depends on installed binary
             logger.warning("Tesseract OCR failed: %s", tesseract_error)
             try:
-                lines = self._read_with_paddle(image_path)
+                lines = self._read_with_paddle(
+                    image_path,
+                    report_oriented=report_oriented,
+                )
             except Exception as paddle_error:  # pragma: no cover - optional dependency
                 raise RuntimeError("Receipt OCR is unavailable. Receipt amount can be entered manually.") from paddle_error
 
@@ -698,16 +764,30 @@ class ReceiptOCR:
         image_path: Path,
         known_categories: list[str] | None = None,
         category_usage: dict[str, int] | None = None,
+        *,
+        report_oriented: bool = True,
     ) -> OCRResult:
         """Алиас для чтения текста с изображения."""
 
-        return self.read_image(image_path, known_categories=known_categories, category_usage=category_usage)
+        return self.read_image(
+            image_path,
+            known_categories=known_categories,
+            category_usage=category_usage,
+            report_oriented=report_oriented,
+        )
 
 
-def read_and_extract(image_path: Path) -> ReceiptData:
+def read_and_extract(
+    image_path: Path,
+    *,
+    report_oriented: bool = True,
+) -> ReceiptData:
     """Запускает OCR и возвращает дату, сумму, продавца и сырой текст."""
 
-    result = ReceiptOCR().read_image(image_path)
+    result = ReceiptOCR().read_image(
+        image_path,
+        report_oriented=report_oriented,
+    )
     if result.total_confident and result.detected_amount is not None:
         amount_options = (float(result.detected_amount),)
     else:

@@ -29,6 +29,9 @@ class ReceiptState(StatesGroup):
     """Состояния подтверждения данных, найденных на чеке."""
 
     waiting_confirm = State()
+    waiting_processing_mode = State()
+    waiting_receipt_photo = State()
+    waiting_image_review = State()
     waiting_uncropped_decision = State()
     waiting_receipt_type = State()
     waiting_expense_basis = State()
